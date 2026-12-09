@@ -3,6 +3,7 @@
 // - Sem DATABASE_URL: usa memória (só para testar local / build).
 //   Os dados em memória somem quando o servidor reinicia — no Vercel,
 //   sempre configure o DATABASE_URL.
+import { createHash } from "crypto";
 import { neon } from "@neondatabase/serverless";
 import { COFFEES, FEE_CENTS, LIST_PRICE_CENTS, PACK_PRICE_CENTS, PIX_KEY } from "./catalog";
 
@@ -36,9 +37,14 @@ const sql = () => neon(process.env.DATABASE_URL as string);
 // — nunca usuário, senha, token ou a string de conexão inteira.
 // O nome do banco importa porque dois bancos no mesmo host Neon têm o
 // mesmo hostname e só se distinguem pelo nome no caminho da URL.
-export function dbDiagnostics(): { db_source: "neon" | "memory"; db_host: string | null; db_name: string | null } {
+// O db_url_hash é o SHA-256 hexadecimal da string de conexão inteira:
+// não revela nada sobre ela, só permite comparar se duas respostas
+// estão lendo EXATAMENTE a mesma URL (mesmo host + banco, mesmo usuário,
+// mesma branch, mesmos parâmetros). Se o hash diferir entre loja e
+// painel, as duas rotas usam DATABASE_URL diferentes.
+export function dbDiagnostics(): { db_source: "neon" | "memory"; db_host: string | null; db_name: string | null; db_url_hash: string | null } {
   const url = process.env.DATABASE_URL || "";
-  if (!url) return { db_source: "memory", db_host: null, db_name: null };
+  if (!url) return { db_source: "memory", db_host: null, db_name: null, db_url_hash: null };
   let host: string | null = null;
   let name: string | null = null;
   try {
@@ -52,7 +58,10 @@ export function dbDiagnostics(): { db_source: "neon" | "memory"; db_host: string
     host = null;
     name = null;
   }
-  return { db_source: "neon", db_host: host, db_name: name };
+  // Hash, nunca a URL: comparar dois hashes prova igualdade sem expor
+  // credencial nenhuma. A URL em si nunca é devolvida nem logada.
+  const db_url_hash = createHash("sha256").update(url).digest("hex");
+  return { db_source: "neon", db_host: host, db_name: name, db_url_hash };
 }
 
 // ---------- proteção contra NaN ----------
