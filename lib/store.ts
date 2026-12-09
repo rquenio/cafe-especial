@@ -64,6 +64,52 @@ export function dbDiagnostics(): { db_source: "neon" | "memory"; db_host: string
   return { db_source: "neon", db_host: host, db_name: name, db_url_hash };
 }
 
+// Sonda crua do banco que a conexão REALMENTE está vendo (decisivo
+// para o bug loja x painel): current_database(), current_user e
+// current_schema() dizem qual banco, qual papel e qual schema as
+// tabelas sem qualificação resolvem — e as contagens/rótulos das
+// rodadas mostram o conteúdo REAL das tabelas rounds/coffees nessa
+// conexão. current_database e current_user são identificadores da
+// conexão, não credenciais: nunca devolvem usuário/senha/token nem a
+// string de conexão. Se a consulta falhar, devolve `error` em vez de
+// estourar, para a rota continuar devolvendo os dados normais.
+// Sem DATABASE_URL, devolve tudo nulo (modo memória).
+export type DbProbe = {
+  db: string | null;
+  usr: string | null;
+  schema: string | null;
+  rounds_n: number | null;
+  coffees_n: number | null;
+  round_labels: string[];
+  error?: string;
+};
+
+export async function dbProbe(): Promise<DbProbe> {
+  const empty: DbProbe = { db: null, usr: null, schema: null, rounds_n: null, coffees_n: null, round_labels: [] };
+  if (!useNeon()) return empty;
+  try {
+    const db = sql();
+    const [dbRows, usrRows, schemaRows, roundsRows, coffeesRows, labelRows] = await Promise.all([
+      db`SELECT current_database() AS db`,
+      db`SELECT current_user AS usr`,
+      db`SELECT current_schema() AS schema`,
+      db`SELECT COUNT(*)::int AS n FROM rounds`,
+      db`SELECT COUNT(*)::int AS n FROM coffees`,
+      db`SELECT label FROM rounds ORDER BY id`,
+    ]);
+    return {
+      db: (dbRows[0] as unknown as Record<string, unknown>)?.db as string ?? null,
+      usr: (usrRows[0] as unknown as Record<string, unknown>)?.usr as string ?? null,
+      schema: (schemaRows[0] as unknown as Record<string, unknown>)?.schema as string ?? null,
+      rounds_n: finiteInt((roundsRows[0] as unknown as Record<string, unknown>)?.n, 0),
+      coffees_n: finiteInt((coffeesRows[0] as unknown as Record<string, unknown>)?.n, 0),
+      round_labels: (labelRows as unknown as { label: string }[]).map((r) => String(r.label)),
+    };
+  } catch (e) {
+    return { ...empty, error: String(e) };
+  }
+}
+
 // ---------- proteção contra NaN ----------
 // O Neon/Postgres rejeita NaN em coluna integer com
 // "invalid input syntax for type integer: NaN". Todo número que
