@@ -32,18 +32,27 @@ const sql = () => neon(process.env.DATABASE_URL as string);
 
 // Diagnóstico seguro da fonte de dados (calculado a cada requisição,
 // nunca em build): diz se este servidor está lendo o Neon ou caindo
-// no modo memória. Expõe SÓ o hostname do DATABASE_URL — nunca usuário,
-// senha, token ou a string de conexão inteira.
-export function dbDiagnostics(): { db_source: "neon" | "memory"; db_host: string | null } {
+// no modo memória. Expõe SÓ o hostname e o nome do banco do DATABASE_URL
+// — nunca usuário, senha, token ou a string de conexão inteira.
+// O nome do banco importa porque dois bancos no mesmo host Neon têm o
+// mesmo hostname e só se distinguem pelo nome no caminho da URL.
+export function dbDiagnostics(): { db_source: "neon" | "memory"; db_host: string | null; db_name: string | null } {
   const url = process.env.DATABASE_URL || "";
-  if (!url) return { db_source: "memory", db_host: null };
+  if (!url) return { db_source: "memory", db_host: null, db_name: null };
   let host: string | null = null;
+  let name: string | null = null;
   try {
-    host = new URL(url).hostname || null;
+    const parsed = new URL(url);
+    host = parsed.hostname || null;
+    // O nome do banco é o caminho da URL sem a barra inicial
+    // (ex.: postgres://.../neondb -> "neondb").
+    const raw = parsed.pathname.replace(/^\/+/, "");
+    name = raw ? decodeURIComponent(raw) : null;
   } catch {
     host = null;
+    name = null;
   }
-  return { db_source: "neon", db_host: host };
+  return { db_source: "neon", db_host: host, db_name: name };
 }
 
 // ---------- proteção contra NaN ----------
