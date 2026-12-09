@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { isAdmin } from "@/lib/auth";
-import { getAdminData, getSupplier } from "@/lib/store";
+import { dbDiagnostics, getAdminData, getSupplier } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +16,7 @@ export async function GET(req: Request) {
     const reminder = unpaid.length
       ? `Oi, pessoal! Lembrete do Café Especial ☕\nAinda falta o Pix de: ${unpaid.map((o) => o.name).join(", ")}.\nO pedido só vale depois do pagamento. Obrigado!`
       : "Todo mundo já pagou! 🎉";
-    return NextResponse.json({ ...data, supplier, reminder });
+    return NextResponse.json({ ...data, ...dbDiagnostics(), supplier, reminder });
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 });
   }

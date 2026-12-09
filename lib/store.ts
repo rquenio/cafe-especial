@@ -30,6 +30,22 @@ export type Settings = { pix_key: string; pack_price_cents: number; fee_cents: n
 const useNeon = () => Boolean(process.env.DATABASE_URL);
 const sql = () => neon(process.env.DATABASE_URL as string);
 
+// Diagnóstico seguro da fonte de dados (calculado a cada requisição,
+// nunca em build): diz se este servidor está lendo o Neon ou caindo
+// no modo memória. Expõe SÓ o hostname do DATABASE_URL — nunca usuário,
+// senha, token ou a string de conexão inteira.
+export function dbDiagnostics(): { db_source: "neon" | "memory"; db_host: string | null } {
+  const url = process.env.DATABASE_URL || "";
+  if (!url) return { db_source: "memory", db_host: null };
+  let host: string | null = null;
+  try {
+    host = new URL(url).hostname || null;
+  } catch {
+    host = null;
+  }
+  return { db_source: "neon", db_host: host };
+}
+
 // ---------- proteção contra NaN ----------
 // O Neon/Postgres rejeita NaN em coluna integer com
 // "invalid input syntax for type integer: NaN". Todo número que

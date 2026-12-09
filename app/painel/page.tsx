@@ -50,6 +50,12 @@ export default function Painel() {
   const [receipts, setReceipts] = useState<Record<number, ReceiptView>>({});
   const [receiptLoading, setReceiptLoading] = useState<Record<number, boolean>>({});
   const [receiptErr, setReceiptErr] = useState<Record<number, string>>({});
+  // Confirmação de cancelamento em dois passos, sem window.confirm:
+  // o 1º clique só arma a confirmação (o botão muda na hora), o 2º
+  // clique cancela de verdade. Navegador nenhum bloqueia isso, então
+  // o botão sempre responde ao 1º clique — era o window.confirm que
+  // ficava travado e não mostrava nada.
+  const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null);
 
   async function viewReceipt(orderId: number) {
     setReceiptLoading((r) => ({ ...r, [orderId]: true }));
@@ -235,7 +241,16 @@ export default function Painel() {
               )}
               {o.status === "aguardando" && <button disabled={busyKey === `confirm-${o.id}`} onClick={() => act({ action: "confirm-order", orderId: o.id }, `confirm-${o.id}`, "Confirmando...")}>{busyKey === `confirm-${o.id}` ? busyLabel : "Confirmar pagamento"}</button>}{" "}
               {o.balance_due_cents > 0 && o.status === "confirmado" && <button disabled={busyKey === `confirm-diff-${o.id}`} onClick={() => act({ action: "confirm-difference", orderId: o.id }, `confirm-diff-${o.id}`, "Confirmando...")}>{busyKey === `confirm-diff-${o.id}` ? busyLabel : "Confirmar diferença"}</button>}{" "}
-              {o.status !== "cancelado" && <button className="danger" disabled={busyKey === `cancel-${o.id}`} onClick={() => { if (confirm("Cancelar este pedido?")) act({ action: "cancel-order", orderId: o.id }, `cancel-${o.id}`, "Cancelando..."); }}>{busyKey === `cancel-${o.id}` ? busyLabel : "Cancelar"}</button>}
+              {o.status !== "cancelado" && (
+                confirmCancelId === o.id ? (
+                  <>
+                    <button className="danger" disabled={busyKey === `cancel-${o.id}`} onClick={() => { setConfirmCancelId(null); act({ action: "cancel-order", orderId: o.id }, `cancel-${o.id}`, "Cancelando..."); }}>{busyKey === `cancel-${o.id}` ? busyLabel : "Sim, cancelar este pedido"}</button>{" "}
+                    <button className="secondary" disabled={busyKey === `cancel-${o.id}`} onClick={() => setConfirmCancelId(null)}>Não, manter pedido</button>
+                  </>
+                ) : (
+                  <button className="danger" disabled={busyKey === `cancel-${o.id}`} onClick={() => setConfirmCancelId(o.id)}>Cancelar</button>
+                )
+              )}
             </div>
           ))}
           {data.orders.length === 0 && <p>Nenhum pedido ainda nesta rodada.</p>}
