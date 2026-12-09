@@ -60,6 +60,11 @@ export default function Painel() {
     }
   }
 
+  function closeReceipt(orderId: number) {
+    setReceipts((prev) => { const next = { ...prev }; delete next[orderId]; return next; });
+    setReceiptErr((prev) => { const next = { ...prev }; delete next[orderId]; return next; });
+  }
+
   async function load() {
     const res = await fetch("/api/admin/data");
     if (!res.ok) { setLogged(false); return; }
@@ -208,6 +213,7 @@ export default function Painel() {
                   {receiptErr[o.id] && <p style={{ color: "#b91c1c", fontWeight: 700 }}>{receiptErr[o.id]}</p>}
                   {receipts[o.id] && (
                     <div style={{ marginTop: 12 }}>
+                      <p><button className="secondary" onClick={() => closeReceipt(o.id)}>✕ Fechar comprovante</button></p>
                       {receipts[o.id].mime.startsWith("image/") ? (
                         <img src={receipts[o.id].url} alt="Comprovante" style={{ maxWidth: "100%" }} />
                       ) : receipts[o.id].mime === "application/pdf" ? (
@@ -215,7 +221,7 @@ export default function Painel() {
                       ) : (
                         <embed src={receipts[o.id].url} type={receipts[o.id].mime || undefined} style={{ width: "100%", height: 500 }} />
                       )}
-                      <p><a href={receipts[o.id].url} download={receipts[o.id].filename}>Baixar comprovante</a></p>
+                      <p><a href={receipts[o.id].url} download={receipts[o.id].filename}>Baixar comprovante</a> {" "}<button className="secondary" onClick={() => closeReceipt(o.id)}>✕ Fechar comprovante</button></p>
                     </div>
                   )}
                 </div>

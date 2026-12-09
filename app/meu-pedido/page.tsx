@@ -112,7 +112,13 @@ export default function MeuPedido() {
           {o.status !== "cancelado" && (
             <div>
               <button className="secondary" onClick={() => startEdit(o)}>Editar pedido</button>{" "}
-              {(o.receipt_sent || receiptState(o.id).sent) && <p style={{ color: "#15803d", fontWeight: 700 }}>✅ Comprovante enviado — aguardando confirmação do organizador.</p>}
+              {(o.receipt_sent || receiptState(o.id).sent) && o.status !== "cancelado" && (
+                <p style={{ color: "#15803d", fontWeight: 700 }}>
+                  {o.status === "confirmado" && o.balance_due_cents === 0
+                    ? "✅ Comprovante confirmado — pagamento confirmado pelo organizador."
+                    : "✅ Comprovante enviado — aguardando confirmação do organizador."}
+                </p>
+              )}
               {((!o.receipt_sent && !receiptState(o.id).sent) || (o.balance_due_cents > 0 && o.status === "confirmado")) && (
                 <>
                   <label style={{ display: "block", marginTop: 12 }}>{o.balance_due_cents > 0 && o.status === "confirmado" ? "Enviar comprovante da diferença (imagem ou PDF)" : "Enviar comprovante (imagem ou PDF)"}</label>
