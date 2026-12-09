@@ -1,0 +1,154 @@
+"use client";
+import { Suspense, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
+
+type Coffee = { id: number; name: string; region: string; variety: string; notes: string; sweetness: string; acidity: string; body: string; active: boolean };
+type Shop = { settings: { pix_key: string; pack_price_cents: number; fee_cents: number; list_price_cents: number }; round: { id: number; label: string; deadline: string | null; status: string } | null; coffees: Coffee[]; preview?: boolean };
+
+const brl = (c: number) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+
+function ShopInner() {
+  const params = useSearchParams();
+  const preview = params.get("preview") === "1";
+  const [shop, setShop] = useState<Shop | null>(null);
+  const [err, setErr] = useState("");
+  const [name, setName] = useState("");
+  const [whatsapp, setWhatsapp] = useState("");
+  const [comment, setComment] = useState("");
+  const [qty, setQty] = useState<Record<string, number>>({});
+  const [done, setDone] = useState<{ id: number; total: number } | null>(null);
+  const [sending, setSending] = useState(false);
+  const [receiptMsg, setReceiptMsg] = useState("");
+
+  useEffect(() => {
+    fetch(`/api/shop${preview ? "?preview=1" : ""}`).then((r) => r.json()).then(setShop).catch(() => setErr("Não consegui carregar a loja. Tente recarregar a página."));
+  }, [preview]);
+
+  const packs = useMemo(() => Object.values(qty).reduce((s, q) => s + q, 0), [qty]);
+  const total = packs > 0 && shop ? packs * shop.settings.pack_price_cents + shop.settings.fee_cents : 0;
+
+  function setQ(coffeeId: number, variant: string, v: number) {
+    setQty((q) => ({ ...q, [`${coffeeId}-${variant}`]: Math.max(0, Math.min(10, v)) }));
+  }
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!shop?.round) return;
+    if (!name.trim() || !whatsapp.trim()) { setErr("Escreva seu nome e seu WhatsApp."); return; }
+    if (packs === 0) { setErr("Escolha pelo menos 1 pacote de café."); return; }
+    setErr("");
+    if (preview) {
+      // Modo de teste: nada é salvo.
+      setDone({ id: 0, total });
+      return;
+    }
+    setSending(true);
+    const items = Object.entries(qty).filter(([, q]) => q > 0).map(([k, q]) => { const [coffee_id, variant] = k.split("-"); return { coffee_id: Number(coffee_id), variant, qty: q }; });
+    const res = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, whatsapp, comment, items }) });
+    const data = await res.json();
+    setSending(false);
+    if (!res.ok) { setErr(data.error || "Não consegui enviar o pedido."); return; }
+    setDone({ id: data.order.id, total: data.order.total_cents });
+  }
+
+  async function uploadReceipt(orderId: number, file: File, kind: string) {
+    const fd = new FormData();
+    fd.append("file", file); fd.append("kind", kind);
+    const res = await fetch(`/api/orders/${orderId}/receipt`, { method: "POST", body: fd });
+    setReceiptMsg(res.ok ? "Comprovante enviado! Agora é só aguardar a confirmação do organizador." : "Não consegui enviar o comprovante. Tente de novo.");
+  }
+
+  if (!shop) return <p>Carregando a loja…</p>;
+
+  if (done && shop) {
+    return (
+      <div>
+        {preview && <div className="testbanner">MODO DE TESTE — nada aqui é salvo</div>}
+        <h1>Pedido enviado! ✅</h1>
+        <div className="warning">⚠️ Sem pagar, o pedido NÃO vale.<br />Pague o Pix e envie o comprovante abaixo.</div>
+        <div className="card">
+          <p className="big">Seu total: <b>{brl(done.total)}</b></p>
+          <p>Chave Pix: <b>{shop.settings.pix_key}</b> (PicPay)</p>
+          <div className="pixbox">
+            <b>Copia e cola do Pix:</b><br />{shop.settings.pix_key}
+            <br /><button className="secondary" type="button" onClick={() => navigator.clipboard?.writeText(shop.settings.pix_key)}>Copiar chave Pix</button>
+          </div>
+          {!preview && done.id > 0 && (
+            <div style={{ marginTop: 16 }}>
+              <label>Enviar comprovante (imagem ou PDF)</label>
+              <input type="file" accept="image/*,application/pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadReceipt(done.id, f, "pagamento"); }} />
+              {receiptMsg && <p><b>{receiptMsg}</b></p>}
+            </div>
+          )}
+          {preview && <p className="muted">No modo de teste o comprovante não é enviado de verdade.</p>}
+          <p><a href="/meu-pedido">Acompanhar meu pedido →</a></p>
+        </div>
+      </div>
+    );
+  }
+
+  const closed = !shop.round || shop.round.status !== "open";
+  return (
+    <div>
+      {preview && <div className="testbanner">MODO DE TESTE — nada aqui é salvo</div>}
+      <h1>☕ Café Especial</h1>
+      <p className="big">Pedido coletivo de café, uma vez por mês, entre amigos do trabalho.</p>
+      <div className="warning">⚠️ ATENÇÃO: o pedido só vale depois do pagamento.<br />Sem pagar, o pedido NÃO vale.</div>
+      <div className="steps">
+        <p><b>Passo 1:</b> escolha seus cafés abaixo.</p>
+        <p><b>Passo 2:</b> pague no Pix (chave: <b>{shop.settings.pix_key}</b>).</p>
+        <p><b>Passo 3:</b> envie o comprovante aqui no site.</p>
+      </div>
+      <p>Preço: <b>{brl(shop.settings.pack_price_cents)}</b> por pacote de 500g (preço de referência: {brl(shop.settings.list_price_cents)}).<br />
+      💡 <b>Quanto mais café a turma pedir junta, mais barato sai pra todo mundo.</b><br />
+      Taxa de R$ 4,00 por pedido, uma vez só, para ir buscar os cafés. Os cafés são entregues em mãos, no trabalho.</p>
+      {shop.round?.deadline && <p><b>Prazo desta rodada: {new Date(shop.round.deadline + "T12:00:00").toLocaleDateString("pt-BR")}</b> — depois disso não dá mais para pedir.</p>}
+      {closed ? (
+        <div className="card"><h2>Pedidos encerrados</h2><p>Esta rodada já foi encerrada. Aguarde a próxima rodada do mês que vem. 🙂</p></div>
+      ) : (
+        <form onSubmit={submit}>
+          <div className="card">
+            <label>Seu nome *</label>
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Maria Silva" />
+            <label>Seu WhatsApp *</label>
+            <input value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} placeholder="Ex.: (21) 99999-9999" />
+          </div>
+          {shop.coffees.filter((c) => c.active).map((c) => (
+            <div className="card" key={c.id}>
+              <h2 style={{ marginTop: 0 }}>{c.name} — 500g</h2>
+              <p>{c.region}{c.variety ? ` • ${c.variety}` : ""}</p>
+              <p><b>Sabor:</b> {c.notes || "—"}</p>
+              {(c.sweetness || c.acidity || c.body) && <p>{[c.sweetness && `Doçura: ${c.sweetness}`, c.acidity && `Acidez: ${c.acidity}`, c.body && `Corpo: ${c.body}`].filter(Boolean).join(" • ")}</p>}
+              {(["moido", "graos"] as const).map((v) => (
+                <div className="qty" key={v}>
+                  <span>{v === "moido" ? "Moído" : "Em grãos"} — {brl(shop.settings.pack_price_cents)}</span>
+                  <button type="button" onClick={() => setQ(c.id, v, (qty[`${c.id}-${v}`] || 0) - 1)}>−</button>
+                  <span>{qty[`${c.id}-${v}`] || 0} pacote(s)</span>
+                  <button type="button" onClick={() => setQ(c.id, v, (qty[`${c.id}-${v}`] || 0) + 1)}>+</button>
+                </div>
+              ))}
+            </div>
+          ))}
+          <div className="card">
+            <label>Algum comentário? (opcional)</label>
+            <textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Ex.: prefiro torra mais clara" />
+          </div>
+          {err && <p style={{ color: "#b91c1c", fontWeight: 700 }}>{err}</p>}
+          <div className="totalbar">
+            <div>{packs} pacote(s)<div className="total">{brl(total)}</div><small>já inclui a taxa de R$ 4,00 (uma vez só)</small></div>
+            <button type="submit" disabled={sending || packs === 0}>{sending ? "Enviando…" : "Fechar pedido (ainda não confirma)"}</button>
+          </div>
+          <p className="muted">Ao fechar, você vai para a tela de pagamento. O pedido só é confirmado depois que o organizador confirmar seu Pix.</p>
+        </form>
+      )}
+    </div>
+  );
+}
+
+export default function ShopPage() {
+  return (
+    <Suspense fallback={<p>Carregando a loja…</p>}>
+      <ShopInner />
+    </Suspense>
+  );
+}

@@ -1,0 +1,416 @@
+// Camada de dados do Café Especial.
+// - Com DATABASE_URL: usa Neon Postgres (produção no Vercel).
+// - Sem DATABASE_URL: usa memória (só para testar local / build).
+//   Os dados em memória somem quando o servidor reinicia — no Vercel,
+//   sempre configure o DATABASE_URL.
+import { neon } from "@neondatabase/serverless";
+import { COFFEES, FEE_CENTS, LIST_PRICE_CENTS, PACK_PRICE_CENTS, PIX_KEY } from "./catalog";
+
+export type Coffee = {
+  id: number; name: string; region: string; variety: string; notes: string;
+  sweetness: string; acidity: string; body: string;
+  active_catalog: boolean; sort_order: number; active?: boolean;
+};
+export type Round = { id: number; label: string; deadline: string | null; status: string; created_at?: string };
+export type OrderItem = { coffee_id: number; coffee_name?: string; variant: string; qty: number };
+export type Order = {
+  id: number; round_id: number; name: string; whatsapp: string;
+  status: string; total_cents: number; paid_cents: number;
+  balance_due_cents: number; credit_cents: number; receipt_sent: boolean;
+  comment: string; created_at?: string; items: OrderItem[];
+};
+export type Settings = { pix_key: string; pack_price_cents: number; fee_cents: number; list_price_cents: number };
+
+const useNeon = () => Boolean(process.env.DATABASE_URL);
+const sql = () => neon(process.env.DATABASE_URL as string);
+
+// ---------- memória (sem banco) ----------
+type Mem = {
+  seeded: boolean; settings: Settings;
+  coffees: Coffee[]; rounds: Round[];
+  roundCoffees: { round_id: number; coffee_id: number; active: boolean }[];
+  orders: Order[]; receipts: { order_id: number; kind: string; filename: string; mime: string; blob_url: string | null; data_base64: string | null }[];
+  nextCoffee: number; nextRound: number; nextOrder: number;
+};
+const mem: Mem = {
+  seeded: false,
+  settings: { pix_key: process.env.NEXT_PUBLIC_PIX_KEY || PIX_KEY, pack_price_cents: PACK_PRICE_CENTS, fee_cents: FEE_CENTS, list_price_cents: LIST_PRICE_CENTS },
+  coffees: [], rounds: [], roundCoffees: [], orders: [], receipts: [],
+  nextCoffee: 1, nextRound: 1, nextOrder: 1,
+};
+
+function memSeed() {
+  if (mem.seeded) return;
+  mem.seeded = true;
+  mem.coffees = COFFEES.map((c, i) => ({ id: mem.nextCoffee++, name: c.name, region: c.region, variety: c.variety, notes: c.notes, sweetness: "", acidity: "", body: "", active_catalog: true, sort_order: i }));
+  const round: Round = { id: mem.nextRound++, label: "Rodada atual", deadline: null, status: "open" };
+  mem.rounds.push(round);
+  mem.roundCoffees = mem.coffees.map((c) => ({ round_id: round.id, coffee_id: c.id, active: COFFEES[c.sort_order].activeInFirstRound }));
+}
+
+function memTotal(items: { qty: number }[]): number {
+  const packs = items.reduce((s, i) => s + i.qty, 0);
+  return packs <= 0 ? 0 : packs * mem.settings.pack_price_cents + mem.settings.fee_cents;
+}
+function memCoffeeName(id: number): string {
+  return mem.coffees.find((c) => c.id === id)?.name || "";
+}
+
+// ---------- seed (Neon) ----------
+export async function ensureSeeded(): Promise<void> {
+  if (!useNeon()) { memSeed(); return; }
+  const db = sql();
+  await db`CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, pix_key TEXT NOT NULL DEFAULT 'tubascafe@gmail.com', pack_price_cents INTEGER NOT NULL DEFAULT 4725, fee_cents INTEGER NOT NULL DEFAULT 400, list_price_cents INTEGER NOT NULL DEFAULT 5299)`;
+  await db`CREATE TABLE IF NOT EXISTS coffees (id SERIAL PRIMARY KEY, name TEXT NOT NULL, region TEXT NOT NULL DEFAULT '', variety TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', sweetness TEXT NOT NULL DEFAULT '', acidity TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', active_catalog BOOLEAN NOT NULL DEFAULT TRUE, sort_order INTEGER NOT NULL DEFAULT 0)`;
+  await db`CREATE TABLE IF NOT EXISTS rounds (id SERIAL PRIMARY KEY, label TEXT NOT NULL, deadline DATE, status TEXT NOT NULL DEFAULT 'open', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`;
+  await db`CREATE TABLE IF NOT EXISTS round_coffees (round_id INTEGER NOT NULL REFERENCES rounds(id) ON DELETE CASCADE, coffee_id INTEGER NOT NULL REFERENCES coffees(id) ON DELETE CASCADE, active BOOLEAN NOT NULL DEFAULT TRUE, PRIMARY KEY (round_id, coffee_id))`;
+  await db`CREATE TABLE IF NOT EXISTS orders (id SERIAL PRIMARY KEY, round_id INTEGER NOT NULL REFERENCES rounds(id), name TEXT NOT NULL, whatsapp TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'aguardando', total_cents INTEGER NOT NULL DEFAULT 0, paid_cents INTEGER NOT NULL DEFAULT 0, balance_due_cents INTEGER NOT NULL DEFAULT 0, credit_cents INTEGER NOT NULL DEFAULT 0, receipt_sent BOOLEAN NOT NULL DEFAULT FALSE, comment TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`;
+  await db`CREATE TABLE IF NOT EXISTS order_items (order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE, coffee_id INTEGER NOT NULL REFERENCES coffees(id), variant TEXT NOT NULL, qty INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (order_id, coffee_id, variant))`;
+  await db`CREATE TABLE IF NOT EXISTS receipts (id SERIAL PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE, kind TEXT NOT NULL DEFAULT 'pagamento', filename TEXT NOT NULL DEFAULT '', mime TEXT NOT NULL DEFAULT '', blob_url TEXT, data_base64 TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`;
+  const existing = await db`SELECT COUNT(*)::int AS n FROM coffees`;
+  if (existing[0].n === 0) {
+    await db`INSERT INTO settings (id, pix_key, pack_price_cents, fee_cents, list_price_cents) VALUES (1, ${process.env.NEXT_PUBLIC_PIX_KEY || PIX_KEY}, ${PACK_PRICE_CENTS}, ${FEE_CENTS}, ${LIST_PRICE_CENTS}) ON CONFLICT (id) DO NOTHING`;
+    for (let i = 0; i < COFFEES.length; i++) {
+      const c = COFFEES[i];
+      const rows = await db`INSERT INTO coffees (name, region, variety, notes, sweetness, acidity, body, active_catalog, sort_order) VALUES (${c.name}, ${c.region}, ${c.variety}, ${c.notes}, '', '', '', TRUE, ${i}) RETURNING id`;
+      // a rodada é criada abaixo, depois de inserir todos os cafés
+      void rows;
+    }
+    const rounds = await db`SELECT COUNT(*)::int AS n FROM rounds`;
+    if (rounds[0].n === 0) {
+      const r = await db`INSERT INTO rounds (label, deadline, status) VALUES ('Rodada atual', NULL, 'open') RETURNING id`;
+      const rid = r[0].id as number;
+      const all = await db`SELECT id, sort_order FROM coffees ORDER BY sort_order`;
+      for (const row of all) {
+        const active = COFFEES[row.sort_order as number].activeInFirstRound;
+        await db`INSERT INTO round_coffees (round_id, coffee_id, active) VALUES (${rid}, ${row.id}, ${active})`;
+      }
+    }
+  }
+}
+
+export async function getSettings(): Promise<Settings> {
+  await ensureSeeded();
+  if (!useNeon()) return mem.settings;
+  const db = sql();
+  const rows = await db`SELECT pix_key, pack_price_cents, fee_cents, list_price_cents FROM settings WHERE id = 1`;
+  if (!rows[0]) return { pix_key: PIX_KEY, pack_price_cents: PACK_PRICE_CENTS, fee_cents: FEE_CENTS, list_price_cents: LIST_PRICE_CENTS };
+  return rows[0] as unknown as Settings;
+}
+
+export async function getOpenRound(): Promise<Round | null> {
+  await ensureSeeded();
+  if (!useNeon()) return mem.rounds.find((r) => r.status === "open") || null;
+  const db = sql();
+  const rows = await db`SELECT id, label, deadline, status FROM rounds WHERE status = 'open' ORDER BY id DESC LIMIT 1`;
+  if (!rows[0]) return null;
+  return { ...rows[0], deadline: rows[0].deadline ? String(rows[0].deadline).slice(0, 10) : null } as Round;
+}
+
+export async function getShop() {
+  await ensureSeeded();
+  const settings = await getSettings();
+  const round = await getOpenRound();
+  let coffees: Coffee[] = [];
+  let allRounds: Round[] = [];
+  if (!useNeon()) {
+    allRounds = mem.rounds;
+    const rid = round?.id;
+    coffees = mem.coffees.filter((c) => c.active_catalog).map((c) => ({ ...c, active: mem.roundCoffees.find((rc) => rc.round_id === rid && rc.coffee_id === c.id)?.active ?? true }));
+  } else {
+    const db = sql();
+    const rrows = await db`SELECT id, label, deadline, status FROM rounds ORDER BY id DESC`;
+    allRounds = rrows.map((r: Record<string, unknown>) => ({ id: r.id as number, label: r.label as string, deadline: r.deadline ? String(r.deadline).slice(0, 10) : null, status: r.status as string }));
+    const crows = await db`SELECT id, name, region, variety, notes, sweetness, acidity, body, active_catalog, sort_order FROM coffees WHERE active_catalog = TRUE ORDER BY sort_order`;
+    coffees = [];
+    for (const c of crows as unknown as Coffee[]) {
+      let active = true;
+      if (round) {
+        const rc = await db`SELECT active FROM round_coffees WHERE round_id = ${round.id} AND coffee_id = ${c.id}`;
+        active = rc[0] ? Boolean(rc[0].active) : true;
+      }
+      coffees.push({ ...c, active });
+    }
+  }
+  return { settings, round, coffees, rounds: allRounds };
+}
+
+export async function createOrder(input: { name: string; whatsapp: string; comment?: string; items: { coffee_id: number; variant: string; qty: number }[] }): Promise<Order> {
+  await ensureSeeded();
+  const round = await getOpenRound();
+  if (!round) throw new Error("Não há uma rodada aberta no momento.");
+  if (round.deadline && new Date(round.deadline + "T23:59:59") < new Date()) throw new Error("O prazo desta rodada já passou.");
+  const items = input.items.filter((i) => i.qty > 0);
+  if (items.length === 0) throw new Error("Escolha pelo menos 1 pacote de café.");
+  const settings = await getSettings();
+  const packs = items.reduce((s, i) => s + i.qty, 0);
+  const total = packs * settings.pack_price_cents + settings.fee_cents;
+  if (!useNeon()) {
+    const order: Order = { id: mem.nextOrder++, round_id: round.id, name: input.name, whatsapp: input.whatsapp, status: "aguardando", total_cents: total, paid_cents: 0, balance_due_cents: total, credit_cents: 0, receipt_sent: false, comment: input.comment || "", items: items.map((i) => ({ ...i, coffee_name: memCoffeeName(i.coffee_id) })) };
+    mem.orders.push(order);
+    return order;
+  }
+  const db = sql();
+  const rows = await db`INSERT INTO orders (round_id, name, whatsapp, status, total_cents, paid_cents, balance_due_cents, credit_cents, receipt_sent, comment) VALUES (${round.id}, ${input.name}, ${input.whatsapp}, 'aguardando', ${total}, 0, ${total}, 0, FALSE, ${input.comment || ""}) RETURNING id`;
+  const id = rows[0].id as number;
+  for (const it of items) await db`INSERT INTO order_items (order_id, coffee_id, variant, qty) VALUES (${id}, ${it.coffee_id}, ${it.variant}, ${it.qty})`;
+  return (await getOrder(id)) as Order;
+}
+
+export async function getOrder(id: number): Promise<Order | null> {
+  await ensureSeeded();
+  if (!useNeon()) return mem.orders.find((o) => o.id === id) || null;
+  const db = sql();
+  const rows = await db`SELECT * FROM orders WHERE id = ${id}`;
+  if (!rows[0]) return null;
+  const items = await db`SELECT oi.coffee_id, oi.variant, oi.qty, c.name AS coffee_name FROM order_items oi JOIN coffees c ON c.id = oi.coffee_id WHERE oi.order_id = ${id}`;
+  return { ...(rows[0] as unknown as Order), items: items as unknown as OrderItem[] };
+}
+
+export async function getOrdersByWhatsApp(whatsapp: string): Promise<Order[]> {
+  await ensureSeeded();
+  const clean = whatsapp.replace(/\D/g, "");
+  if (!useNeon()) {
+    return mem.orders.filter((o) => o.whatsapp.replace(/\D/g, "") === clean).sort((a, b) => b.id - a.id);
+  }
+  const db = sql();
+  const rows = await db`SELECT * FROM orders WHERE regexp_replace(whatsapp, '[^0-9]', '', 'g') = ${clean} ORDER BY id DESC`;
+  const out: Order[] = [];
+  for (const r of rows as unknown as Order[]) out.push((await getOrder(r.id)) as Order);
+  return out;
+}
+
+export async function editOrder(id: number, itemsInput: { coffee_id: number; variant: string; qty: number }[]): Promise<Order> {
+  await ensureSeeded();
+  const order = await getOrder(id);
+  if (!order) throw new Error("Pedido não encontrado.");
+  if (order.status === "cancelado") throw new Error("Pedido cancelado não pode ser editado.");
+  const round = await getOpenRound();
+  if (!round || round.id !== order.round_id) throw new Error("A rodada deste pedido já foi encerrada.");
+  if (round.deadline && new Date(round.deadline + "T23:59:59") < new Date()) throw new Error("O prazo desta rodada já passou.");
+  const items = itemsInput.filter((i) => i.qty > 0);
+  if (items.length === 0) throw new Error("Escolha pelo menos 1 pacote de café.");
+  const settings = await getSettings();
+  const packs = items.reduce((s, i) => s + i.qty, 0);
+  const newTotal = packs * settings.pack_price_cents + settings.fee_cents;
+  // A taxa de R$ 4,00 é uma só por pedido: o novo total já inclui a taxa
+  // uma única vez, então a diferença é só o café a mais (ou a menos).
+  const diff = newTotal - order.paid_cents;
+  const balance = diff > 0 ? diff : 0;
+  const credit = diff < 0 ? -diff : 0;
+  if (!useNeon()) {
+    order.items = items.map((i) => ({ ...i, coffee_name: memCoffeeName(i.coffee_id) }));
+    order.total_cents = newTotal;
+    order.balance_due_cents = balance;
+    order.credit_cents = credit;
+    order.receipt_sent = balance > 0 ? false : order.receipt_sent;
+    return order;
+  }
+  const db = sql();
+  await db`DELETE FROM order_items WHERE order_id = ${id}`;
+  for (const it of items) await db`INSERT INTO order_items (order_id, coffee_id, variant, qty) VALUES (${id}, ${it.coffee_id}, ${it.variant}, ${it.qty})`;
+  await db`UPDATE orders SET total_cents = ${newTotal}, balance_due_cents = ${balance}, credit_cents = ${credit}, receipt_sent = ${balance > 0 ? false : order.receipt_sent} WHERE id = ${id}`;
+  return (await getOrder(id)) as Order;
+}
+
+export async function setOrderStatus(id: number, status: "confirmado" | "cancelado" | "aguardando"): Promise<Order | null> {
+  await ensureSeeded();
+  if (!useNeon()) {
+    const o = mem.orders.find((x) => x.id === id);
+    if (!o) return null;
+    o.status = status;
+    if (status === "confirmado") { o.paid_cents = o.total_cents - o.credit_cents; if (o.paid_cents < 0) o.paid_cents = 0; o.balance_due_cents = 0; }
+    if (status === "cancelado") { o.balance_due_cents = 0; }
+    return o;
+  }
+  const db = sql();
+  const o = await getOrder(id);
+  if (!o) return null;
+  if (status === "confirmado") {
+    const paid = Math.max(0, o.total_cents - o.credit_cents);
+    await db`UPDATE orders SET status = 'confirmado', paid_cents = ${paid}, balance_due_cents = 0 WHERE id = ${id}`;
+  } else if (status === "cancelado") {
+    await db`UPDATE orders SET status = 'cancelado', balance_due_cents = 0 WHERE id = ${id}`;
+  } else {
+    await db`UPDATE orders SET status = 'aguardando' WHERE id = ${id}`;
+  }
+  return getOrder(id);
+}
+
+export async function confirmDifference(id: number): Promise<Order | null> {
+  await ensureSeeded();
+  if (!useNeon()) {
+    const o = mem.orders.find((x) => x.id === id);
+    if (!o) return null;
+    o.paid_cents = o.total_cents;
+    o.balance_due_cents = 0; o.credit_cents = 0; o.status = "confirmado";
+    return o;
+  }
+  const db = sql();
+  const o = await getOrder(id);
+  if (!o) return null;
+  await db`UPDATE orders SET paid_cents = ${o.total_cents}, balance_due_cents = 0, credit_cents = 0, status = 'confirmado' WHERE id = ${id}`;
+  return getOrder(id);
+}
+
+export async function getAdminData() {
+  await ensureSeeded();
+  const shop = await getShop();
+  let orders: Order[] = [];
+  if (!useNeon()) {
+    orders = [...mem.orders].sort((a, b) => b.id - a.id);
+  } else {
+    const db = sql();
+    const rows = await db`SELECT id FROM orders ORDER BY id DESC`;
+    for (const r of rows as unknown as { id: number }[]) orders.push((await getOrder(r.id)) as Order);
+  }
+  return { ...shop, orders };
+}
+
+export async function getSupplier(roundId: number) {
+  await ensureSeeded();
+  const orders = !useNeon()
+    ? mem.orders.filter((o) => o.round_id === roundId && o.status === "confirmado")
+    : await (async () => {
+        const db = sql();
+        const rows = await db`SELECT id FROM orders WHERE round_id = ${roundId} AND status = 'confirmado' ORDER BY id`;
+        const out: Order[] = [];
+        for (const r of rows as unknown as { id: number }[]) out.push((await getOrder(r.id)) as Order);
+        return out;
+      })();
+  const byCoffee = new Map<string, { coffee: string; variant: string; qty: number }>();
+  let totalPacks = 0; let totalCents = 0;
+  for (const o of orders) {
+    totalCents += o.total_cents;
+    for (const it of o.items) {
+      totalPacks += it.qty;
+      const key = `${it.coffee_name || "?"}|${it.variant}`;
+      const cur = byCoffee.get(key) || { coffee: it.coffee_name || "?", variant: it.variant, qty: 0 };
+      cur.qty += it.qty; byCoffee.set(key, cur);
+    }
+  }
+  const aggregated = [...byCoffee.values()].sort((a, b) => a.coffee.localeCompare(b.coffee, "pt-BR") || a.variant.localeCompare(b.variant, "pt-BR"));
+  const lines = aggregated.map((a) => `${a.qty}x ${a.coffee} — ${a.variant === "moido" ? "moído" : "em grãos"} (500g)`);
+  const text = ["LISTA DO FORNECEDOR — Café Especial", ...lines, "", `Total: ${totalPacks} pacotes (${(totalPacks / 2).toLocaleString("pt-BR")} kg) — ${orders.length} pedidos confirmados`].join("\n");
+  return { aggregated, perPerson: orders, totalPacks, totalCents, text };
+}
+
+// ---------- admin: cafés e rodadas ----------
+export async function toggleRoundCoffee(roundId: number, coffeeId: number, active: boolean) {
+  await ensureSeeded();
+  if (!useNeon()) {
+    const rc = mem.roundCoffees.find((r) => r.round_id === roundId && r.coffee_id === coffeeId);
+    if (rc) rc.active = active; else mem.roundCoffees.push({ round_id: roundId, coffee_id: coffeeId, active });
+    return;
+  }
+  const db = sql();
+  await db`INSERT INTO round_coffees (round_id, coffee_id, active) VALUES (${roundId}, ${coffeeId}, ${active}) ON CONFLICT (round_id, coffee_id) DO UPDATE SET active = ${active}`;
+}
+
+export async function addCoffee(data: { name: string; region?: string; variety?: string; notes?: string; sweetness?: string; acidity?: string; body?: string }): Promise<Coffee> {
+  await ensureSeeded();
+  if (!useNeon()) {
+    const c: Coffee = { id: mem.nextCoffee++, name: data.name, region: data.region || "", variety: data.variety || "", notes: data.notes || "", sweetness: data.sweetness || "", acidity: data.acidity || "", body: data.body || "", active_catalog: true, sort_order: mem.coffees.length };
+    mem.coffees.push(c);
+    const open = mem.rounds.find((r) => r.status === "open");
+    if (open) mem.roundCoffees.push({ round_id: open.id, coffee_id: c.id, active: true });
+    return c;
+  }
+  const db = sql();
+  const max = await db`SELECT COALESCE(MAX(sort_order), -1)::int AS m FROM coffees`;
+  const rows = await db`INSERT INTO coffees (name, region, variety, notes, sweetness, acidity, body, active_catalog, sort_order) VALUES (${data.name}, ${data.region || ""}, ${data.variety || ""}, ${data.notes || ""}, ${data.sweetness || ""}, ${data.acidity || ""}, ${data.body || ""}, TRUE, ${(max[0].m as number) + 1}) RETURNING *`;
+  const c = rows[0] as unknown as Coffee;
+  const open = await getOpenRound();
+  if (open) await db`INSERT INTO round_coffees (round_id, coffee_id, active) VALUES (${open.id}, ${c.id}, TRUE) ON CONFLICT DO NOTHING`;
+  return c;
+}
+
+export async function updateCoffee(id: number, data: Partial<Coffee>) {
+  await ensureSeeded();
+  if (!useNeon()) {
+    const c = mem.coffees.find((x) => x.id === id);
+    if (c) Object.assign(c, data);
+    return c || null;
+  }
+  const db = sql();
+  const rows = await db`UPDATE coffees SET name = ${data.name ?? ""}, region = ${data.region ?? ""}, variety = ${data.variety ?? ""}, notes = ${data.notes ?? ""}, sweetness = ${data.sweetness ?? ""}, acidity = ${data.acidity ?? ""}, body = ${data.body ?? ""} WHERE id = ${id} RETURNING *`;
+  // Nome vazio não deve apagar: se o painel mandou só parte, o update acima
+  // usa os valores enviados; o painel sempre envia todos os campos.
+  return (rows[0] as unknown as Coffee) || null;
+}
+
+export async function setCoffeeCatalog(id: number, active: boolean) {
+  await ensureSeeded();
+  if (!useNeon()) { const c = mem.coffees.find((x) => x.id === id); if (c) c.active_catalog = active; return; }
+  const db = sql();
+  await db`UPDATE coffees SET active_catalog = ${active} WHERE id = ${id}`;
+}
+
+export async function updateRound(id: number, label: string, deadline: string | null) {
+  await ensureSeeded();
+  if (!useNeon()) { const r = mem.rounds.find((x) => x.id === id); if (r) { r.label = label; r.deadline = deadline || null; } return r || null; }
+  const db = sql();
+  const rows = await db`UPDATE rounds SET label = ${label}, deadline = ${deadline || null} WHERE id = ${id} RETURNING id, label, deadline, status`;
+  return rows[0] || null;
+}
+
+export async function setRoundStatus(id: number, status: "open" | "closed") {
+  await ensureSeeded();
+  if (!useNeon()) { const r = mem.rounds.find((x) => x.id === id); if (r) r.status = status; return r || null; }
+  const db = sql();
+  await db`UPDATE rounds SET status = ${status} WHERE id = ${id}`;
+  return { id, status };
+}
+
+export async function createRound(label: string, deadline: string | null): Promise<Round> {
+  await ensureSeeded();
+  if (!useNeon()) {
+    for (const r of mem.rounds) if (r.status === "open") r.status = "closed";
+    const round: Round = { id: mem.nextRound++, label, deadline: deadline || null, status: "open" };
+    mem.rounds.push(round);
+    mem.roundCoffees.push(...mem.coffees.filter((c) => c.active_catalog).map((c) => ({ round_id: round.id, coffee_id: c.id, active: true })));
+    return round;
+  }
+  const db = sql();
+  await db`UPDATE rounds SET status = 'closed' WHERE status = 'open'`;
+  const rows = await db`INSERT INTO rounds (label, deadline, status) VALUES (${label}, ${deadline || null}, 'open') RETURNING id, label, deadline, status`;
+  const round = rows[0] as unknown as Round;
+  const coffees = await db`SELECT id FROM coffees WHERE active_catalog = TRUE`;
+  for (const c of coffees as unknown as { id: number }[]) await db`INSERT INTO round_coffees (round_id, coffee_id, active) VALUES (${round.id}, ${c.id}, TRUE)`;
+  return round;
+}
+
+export async function updateSettings(data: Partial<Settings>) {
+  await ensureSeeded();
+  if (!useNeon()) { Object.assign(mem.settings, data); return mem.settings; }
+  const db = sql();
+  const cur = await getSettings();
+  const next = { ...cur, ...data };
+  await db`UPDATE settings SET pix_key = ${next.pix_key}, pack_price_cents = ${next.pack_price_cents}, fee_cents = ${next.fee_cents}, list_price_cents = ${next.list_price_cents} WHERE id = 1`;
+  return next;
+}
+
+export async function saveReceipt(orderId: number, kind: string, filename: string, mime: string, blobUrl: string | null, dataBase64: string | null) {
+  await ensureSeeded();
+  if (!useNeon()) {
+    mem.receipts.push({ order_id: orderId, kind, filename, mime, blob_url: blobUrl, data_base64: dataBase64 });
+    const o = mem.orders.find((x) => x.id === orderId);
+    if (o) o.receipt_sent = true;
+    return;
+  }
+  const db = sql();
+  await db`INSERT INTO receipts (order_id, kind, filename, mime, blob_url, data_base64) VALUES (${orderId}, ${kind}, ${filename}, ${mime}, ${blobUrl}, ${dataBase64})`;
+  await db`UPDATE orders SET receipt_sent = TRUE WHERE id = ${orderId}`;
+}
+
+export async function getReceipt(orderId: number) {
+  await ensureSeeded();
+  if (!useNeon()) return mem.receipts.filter((r) => r.order_id === orderId).slice(-1)[0] || null;
+  const db = sql();
+  const rows = await db`SELECT * FROM receipts WHERE order_id = ${orderId} ORDER BY id DESC LIMIT 1`;
+  return rows[0] || null;
+}
+
+export function adminPassword(): string {
+  return process.env.ADMIN_PASSWORD || "cafe123";
+}
