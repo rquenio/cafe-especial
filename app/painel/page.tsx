@@ -7,13 +7,15 @@ type Data = {
   settings: { pix_key: string; pack_price_cents: number; fee_cents: number; list_price_cents: number };
   round: { id: number; label: string; deadline: string | null; status: string } | null;
   rounds: { id: number; label: string; deadline: string | null; status: string }[];
+  viewRoundId: number | null;
+  viewRound: { id: number; label: string; deadline: string | null; status: string } | null;
   coffees: Coffee[]; orders: Order[];
   supplier: { aggregated: { coffee: string; variant: string; qty: number }[]; totalPacks: number; totalCents: number; text: string };
   reminder: string;
 };
 const brl = (c: number) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-// Detalhamento do total: subtotal do café + taxa (uma vez só por pedido) = total.
-const breakdown = (total: number, fee: number) => total > 0 ? `${brl(total - fee)} + ${brl(fee)} de taxa = ${brl(total)}` : "";
+// Detalhamento do total: subtotal do café + frete (uma vez só por pedido) = total.
+const breakdown = (total: number, fee: number) => total > 0 ? `${brl(total - fee)} + ${brl(fee)} de frete = ${brl(total)}` : "";
 
 export default function Painel() {
   const [pw, setPw] = useState("");
@@ -27,13 +29,36 @@ export default function Painel() {
   const [roundDeadline, setRoundDeadline] = useState("");
   const [newRoundLabel, setNewRoundLabel] = useState("");
   const [newRoundDeadline, setNewRoundDeadline] = useState("");
+  const [selectedRoundId, setSelectedRoundId] = useState<number | null>(null);
+  type ReceiptView = { url: string; filename: string; mime: string };
+  const [receipts, setReceipts] = useState<Record<number, ReceiptView>>({});
+  const [receiptLoading, setReceiptLoading] = useState<Record<number, boolean>>({});
+  const [receiptErr, setReceiptErr] = useState<Record<number, string>>({});
 
-  async function load() {
-    const res = await fetch("/api/admin/data");
+  async function viewReceipt(orderId: number) {
+    setReceiptLoading((r) => ({ ...r, [orderId]: true }));
+    setReceiptErr((r) => ({ ...r, [orderId]: "" }));
+    try {
+      const r = await (await fetch("/api/admin/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "receipt", orderId }) })).json();
+      const url = r.receipt?.blob_url || r.receipt?.data_base64;
+      if (!url) { setReceiptErr((e) => ({ ...e, [orderId]: "Não consegui abrir o comprovante." })); return; }
+      setReceipts((prev) => ({ ...prev, [orderId]: { url, filename: r.receipt?.filename || "comprovante", mime: r.receipt?.mime || "" } }));
+    } catch {
+      setReceiptErr((e) => ({ ...e, [orderId]: "Não consegui abrir o comprovante." }));
+    } finally {
+      setReceiptLoading((r) => ({ ...r, [orderId]: false }));
+    }
+  }
+
+  async function load(roundId?: number | null) {
+    const id = roundId !== undefined ? roundId : selectedRoundId;
+    const res = await fetch(`/api/admin/data${id ? `?roundId=${id}` : ""}`);
     if (!res.ok) { setLogged(false); return; }
     const d = await res.json();
     setData(d); setLogged(true);
-    setRoundLabel(d.round?.label || ""); setRoundDeadline(d.round?.deadline || "");
+    setSelectedRoundId(d.viewRoundId ?? d.round?.id ?? d.rounds[0]?.id ?? null);
+    const display = d.round ?? d.rounds[0];
+    setRoundLabel(display?.label || ""); setRoundDeadline(display?.deadline || "");
   }
   useEffect(() => { load(); }, []);
 
@@ -55,7 +80,10 @@ export default function Painel() {
     const d = await res.json().catch(() => ({}));
     if (!res.ok) setMsg(d.error || "Não consegui fazer isso.");
     else setMsg("Pronto! ✅");
-    load();
+    // Criar nova rodada zera a seleção: o painel volta a mostrar a
+    // rodada nova (0 pedidos), não a rodada anterior.
+    if (res.ok && body.action === "create-round") { setSelectedRoundId(null); load(null); }
+    else load();
   }
 
   if (!logged) {
@@ -74,13 +102,18 @@ export default function Painel() {
   }
   if (!data) return <p>Carregando o painel…</p>;
 
+  // Rodada mostrada no cabeçalho e editada na aba "Rodada e preços":
+  // a aberta, se houver; senão a mais recente (mesmo encerrada), para
+  // o prazo não sumir quando a rodada fecha.
+  const displayRound = data.round ?? data.rounds[0] ?? null;
+  const fmtDate = (d: string | null) => d ? new Date(d + "T12:00:00").toLocaleDateString("pt-BR") : null;
   const unpaid = data.orders.filter((o) => o.status === "aguardando" || o.balance_due_cents > 0);
   const confirmed = data.orders.filter((o) => o.status === "confirmado");
 
   return (
     <div>
       <h1>Painel do organizador</h1>
-      <p>Rodada atual: <b>{data.round?.label || "nenhuma"}</b> — {data.round?.status === "open" ? "🟢 Recebendo pedidos agora" : "🔴 Pedidos encerrados"}{data.round?.deadline ? ` • Prazo: ${new Date(data.round.deadline + "T12:00:00").toLocaleDateString("pt-BR")}` : " • Sem prazo definido"}</p>
+      <p>Rodada atual: <b>{displayRound?.label || "nenhuma"}</b> — {displayRound ? (displayRound.status === "open" ? "🟢 Recebendo pedidos agora" : "🔴 Pedidos encerrados") : "nenhuma rodada ainda"}{displayRound ? (displayRound.deadline ? ` • Prazo: ${fmtDate(displayRound.deadline)}` : " • Sem prazo definido") : ""}</p>
       {msg && <p><b>{msg}</b></p>}
       <div className="tabs">
         <button className={tab === "pedidos" ? "" : "secondary"} onClick={() => setTab("pedidos")}>Pedidos ({data.orders.length})</button>
@@ -92,6 +125,15 @@ export default function Painel() {
 
       {tab === "pedidos" && (
         <div>
+          <div className="card">
+            <label>Ver pedidos da rodada</label>
+            <select value={data.viewRoundId ?? ""} onChange={(e) => { const id = Number(e.target.value); setSelectedRoundId(id); load(id); }}>
+              {data.rounds.map((r) => (
+                <option key={r.id} value={r.id}>{r.label}{r.status === "open" ? " — aberta" : " — encerrada"}{r.deadline ? ` • prazo ${fmtDate(r.deadline)}` : ""}</option>
+              ))}
+            </select>
+            <p className="muted">Mostrando só os pedidos desta rodada ({data.orders.length}). Pedidos de rodadas anteriores ficam guardados no histórico — escolha outra rodada acima para ver. A lista do fornecedor e o lembrete abaixo também são só desta rodada.</p>
+          </div>
           <div className="card">
             <h2>Lembrete para o grupo</h2>
             <p>{unpaid.length ? `Falta pagar: ${unpaid.map((o) => o.name).join(", ")}` : "Todo mundo já pagou! 🎉"}</p>
@@ -105,7 +147,24 @@ export default function Painel() {
               {o.items.map((i) => <p key={`${i.coffee_id}-${i.variant}`}>{i.qty}x {i.coffee_name} — {i.variant === "moido" ? "moído" : "em grãos"}</p>)}
               <p>Total: <b>{brl(o.total_cents)}</b> <span className="muted">({breakdown(o.total_cents, data.settings.fee_cents)})</span> • Já pago: {brl(o.paid_cents)}{o.balance_due_cents > 0 && <> • <b style={{ color: "#b91c1c" }}>Falta {brl(o.balance_due_cents)} da diferença</b></>}{o.credit_cents > 0 && <> • <b>Devolver {brl(o.credit_cents)}</b></>}</p>
               {o.comment && <p>Comentário: {o.comment}</p>}
-              {o.receipt_sent && <p>📎 Comprovante enviado — <button className="secondary" onClick={async () => { const r = await (await fetch("/api/admin/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "receipt", orderId: o.id }) })).json(); const url = r.receipt?.blob_url || r.receipt?.data_base64; if (url) window.open(url, "_blank"); else alert("Não consegui abrir o comprovante."); }}>Ver comprovante</button></p>}
+              {o.receipt_sent && (
+                <div>
+                  <p>📎 Comprovante enviado — <button className="secondary" disabled={receiptLoading[o.id]} onClick={() => viewReceipt(o.id)}>{receiptLoading[o.id] ? "Carregando comprovante..." : "Ver comprovante"}</button></p>
+                  {receiptErr[o.id] && <p style={{ color: "#b91c1c", fontWeight: 700 }}>{receiptErr[o.id]}</p>}
+                  {receipts[o.id] && (
+                    <div style={{ marginTop: 12 }}>
+                      {receipts[o.id].mime.startsWith("image/") ? (
+                        <img src={receipts[o.id].url} alt="Comprovante" style={{ maxWidth: "100%" }} />
+                      ) : receipts[o.id].mime === "application/pdf" ? (
+                        <iframe src={receipts[o.id].url} title="Comprovante" style={{ width: "100%", height: 500, border: "1px solid #ccc" }} />
+                      ) : (
+                        <embed src={receipts[o.id].url} type={receipts[o.id].mime || undefined} style={{ width: "100%", height: 500 }} />
+                      )}
+                      <p><a href={receipts[o.id].url} download={receipts[o.id].filename}>Baixar comprovante</a></p>
+                    </div>
+                  )}
+                </div>
+              )}
               {o.status === "aguardando" && <button onClick={() => act({ action: "confirm-order", orderId: o.id })}>Confirmar pagamento</button>}{" "}
               {o.balance_due_cents > 0 && o.status === "confirmado" && <button onClick={() => act({ action: "confirm-difference", orderId: o.id })}>Confirmar diferença</button>}{" "}
               {o.status !== "cancelado" && <button className="danger" onClick={() => { if (confirm("Cancelar este pedido?")) act({ action: "cancel-order", orderId: o.id }); }}>Cancelar</button>}
@@ -147,32 +206,34 @@ export default function Painel() {
         <div>
           <div className="card">
             <h2>Rodada atual</h2>
-            {!data.round ? (
-              <p><b>Não há rodada aberta. Crie uma nova rodada abaixo, no card “Abrir rodada do mês seguinte”.</b></p>
+            {!displayRound ? (
+              <p><b>Não há rodada ainda. Crie uma nova rodada abaixo, no card “Começar o mês novo zerado”.</b></p>
             ) : (
               <>
+                <p>Prazo atual: <b>{displayRound.deadline ? fmtDate(displayRound.deadline) : "Sem prazo definido"}</b> • {displayRound.status === "open" ? "🟢 Recebendo pedidos agora" : "🔴 Pedidos encerrados"}</p>
                 <label>Nome da rodada</label><input value={roundLabel} onChange={(e) => setRoundLabel(e.target.value)} placeholder="Ex.: Dezembro 2026" />
                 <label>Prazo (data final para pedir)</label><input type="date" value={roundDeadline} onChange={(e) => setRoundDeadline(e.target.value)} />
-                <button onClick={() => act({ action: "update-round", roundId: data.round?.id, label: roundLabel, deadline: roundDeadline || null })}>Salvar nome e prazo</button>
+                <button onClick={() => act({ action: "update-round", roundId: displayRound.id, label: roundLabel, deadline: roundDeadline || null })}>Salvar nome e prazo</button>
                 <p style={{ marginTop: 16 }}>
-                  {data.round?.status === "open"
-                    ? <button className="danger" onClick={() => act({ action: "set-round-status", roundId: data.round?.id, status: "closed" })}>Encerrar pedidos</button>
-                    : <button onClick={() => act({ action: "set-round-status", roundId: data.round?.id, status: "open" })}>Reabrir pedidos</button>}
+                  {displayRound.status === "open"
+                    ? <button className="danger" onClick={() => act({ action: "set-round-status", roundId: displayRound.id, status: "closed" })}>Encerrar pedidos</button>
+                    : <button onClick={() => act({ action: "set-round-status", roundId: displayRound.id, status: "open" })}>Reabrir pedidos</button>}
                 </p>
                 <p className="muted">Ao encerrar, a loja mostra “Pedidos encerrados” e bloqueia novos pedidos, mas os pedidos e a lista do fornecedor continuam visíveis aqui.</p>
               </>
             )}
           </div>
           <div className="card">
-            <h2>Abrir rodada do mês seguinte</h2>
+            <h2>Começar o mês novo zerado</h2>
+            <p className="muted">Abrir rodada do mês seguinte</p>
             <label>Nome da nova rodada</label><input value={newRoundLabel} onChange={(e) => setNewRoundLabel(e.target.value)} placeholder="Ex.: Janeiro 2027" />
             <label>Prazo</label><input type="date" value={newRoundDeadline} onChange={(e) => setNewRoundDeadline(e.target.value)} />
             <button onClick={() => act({ action: "create-round", label: newRoundLabel || "Nova rodada", deadline: newRoundDeadline || null })}>Criar nova rodada</button>
-            <p className="muted">Criar uma nova rodada encerra a atual e já liga todos os cafés do catálogo na nova.</p>
+            <p className="muted">Cria uma nova rodada vazia (0 pedidos). Os pedidos da rodada anterior ficam guardados no histórico e NÃO entram na nova rodada nem na nova lista do fornecedor. Criar uma nova rodada encerra a atual e já liga todos os cafés do catálogo na nova.</p>
           </div>
           <div className="card">
             <h2>Preços</h2>
-            <p>Pacote de 500g: {brl(data.settings.pack_price_cents)} (referência: {brl(data.settings.list_price_cents)}) • Taxa por pedido: {brl(data.settings.fee_cents)} • Pix: {data.settings.pix_key}</p>
+            <p>Pacote de 500g: {brl(data.settings.pack_price_cents)} (referência: {brl(data.settings.list_price_cents)}) • Frete por pedido: {brl(data.settings.fee_cents)} • Pix: {data.settings.pix_key}</p>
             <p className="muted">Para mudar preços ou a chave Pix, edite as configurações no Vercel (variáveis de ambiente) ou peça ajuda ao Muse.</p>
           </div>
         </div>
@@ -181,9 +242,10 @@ export default function Painel() {
       {tab === "fornecedor" && (
         <div className="card">
           <h2>Lista do fornecedor — só pedidos confirmados ({confirmed.length})</h2>
+          <p className="muted">Rodada: <b>{(data.viewRound ?? displayRound)?.label || "nenhuma"}</b> — só entram pedidos confirmados desta rodada. Pedidos cancelados e de rodadas anteriores não entram.</p>
           {data.supplier.aggregated.map((a) => <p key={`${a.coffee}-${a.variant}`}>{a.qty}x {a.coffee} — {a.variant === "moido" ? "moído" : "em grãos"} (500g)</p>)}
           <p><b>Total: {data.supplier.totalPacks} pacotes ({(data.supplier.totalPacks / 2).toLocaleString("pt-BR")} kg)</b></p>
-          {confirmed.length > 0 && <p><b>Valores: {brl(data.supplier.totalCents - confirmed.length * data.settings.fee_cents)} de café + {brl(confirmed.length * data.settings.fee_cents)} de taxa = {brl(data.supplier.totalCents)}</b> <span className="muted">(taxa de {brl(data.settings.fee_cents)} uma vez só por pedido)</span></p>}
+          {confirmed.length > 0 && <p><b>Valores: {brl(data.supplier.totalCents - confirmed.length * data.settings.fee_cents)} de café + {brl(confirmed.length * data.settings.fee_cents)} de frete = {brl(data.supplier.totalCents)}</b> <span className="muted">(frete de {brl(data.settings.fee_cents)} uma vez só por pedido)</span></p>}
           <pre>{data.supplier.text}</pre>
           <button className="secondary" onClick={() => navigator.clipboard?.writeText(data.supplier.text)}>Copiar lista</button>
           <h2>Por pessoa</h2>

@@ -6,8 +6,8 @@ type Coffee = { id: number; name: string; region: string; variety: string; notes
 type Shop = { settings: { pix_key: string; pack_price_cents: number; fee_cents: number; list_price_cents: number }; round: { id: number; label: string; deadline: string | null; status: string } | null; coffees: Coffee[]; preview?: boolean };
 
 const brl = (c: number) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-// Detalhamento do total: subtotal do café + taxa (uma vez só por pedido) = total.
-const breakdown = (total: number, fee: number) => total > 0 ? `${brl(total - fee)} + ${brl(fee)} de taxa = ${brl(total)}` : "";
+// Detalhamento do total: subtotal do café + frete (uma vez só por pedido) = total.
+const breakdown = (total: number, fee: number) => total > 0 ? `${brl(total - fee)} + ${brl(fee)} de frete = ${brl(total)}` : "";
 
 function ShopInner() {
   const params = useSearchParams();
@@ -20,7 +20,11 @@ function ShopInner() {
   const [qty, setQty] = useState<Record<string, number>>({});
   const [done, setDone] = useState<{ id: number; total: number } | null>(null);
   const [sending, setSending] = useState(false);
-  const [receiptMsg, setReceiptMsg] = useState("");
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
+  const [receiptUploading, setReceiptUploading] = useState(false);
+  const [receiptSent, setReceiptSent] = useState(false);
+  const [receiptError, setReceiptError] = useState("");
+  const [receiptInputKey, setReceiptInputKey] = useState(0);
 
   useEffect(() => {
     fetch(`/api/shop${preview ? "?preview=1" : ""}`).then((r) => r.json()).then(setShop).catch(() => setErr("Não consegui carregar a loja. Tente recarregar a página."));
@@ -53,11 +57,27 @@ function ShopInner() {
     setDone({ id: data.order.id, total: data.order.total_cents });
   }
 
-  async function uploadReceipt(orderId: number, file: File, kind: string) {
-    const fd = new FormData();
-    fd.append("file", file); fd.append("kind", kind);
-    const res = await fetch(`/api/orders/${orderId}/receipt`, { method: "POST", body: fd });
-    setReceiptMsg(res.ok ? "Comprovante enviado! Agora é só aguardar a confirmação do organizador." : "Não consegui enviar o comprovante. Tente de novo.");
+  async function uploadReceipt(orderId: number, kind: string) {
+    if (!receiptFile || receiptUploading) return;
+    setReceiptUploading(true);
+    setReceiptError("");
+    try {
+      const fd = new FormData();
+      fd.append("file", receiptFile); fd.append("kind", kind);
+      const res = await fetch(`/api/orders/${orderId}/receipt`, { method: "POST", body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setReceiptError(data.error ? `❌ Não consegui enviar o comprovante. Tente de novo. Motivo: ${data.error}` : "❌ Não consegui enviar o comprovante. Tente de novo.");
+        return;
+      }
+      setReceiptSent(true);
+      setReceiptFile(null);
+      setReceiptInputKey((k) => k + 1);
+    } catch {
+      setReceiptError("❌ Não consegui enviar o comprovante. Tente de novo.");
+    } finally {
+      setReceiptUploading(false);
+    }
   }
 
   if (!shop) return <p>Carregando a loja…</p>;
@@ -70,7 +90,7 @@ function ShopInner() {
         <div className="warning">⚠️ Sem pagar, o pedido NÃO vale.<br />Pague o Pix e envie o comprovante abaixo.</div>
         <div className="card">
           <p className="big">Seu total: <b>{brl(done.total)}</b></p>
-          <p>{breakdown(done.total, shop.settings.fee_cents)} <span className="muted">(a taxa é uma vez só por pedido)</span></p>
+          <p>{breakdown(done.total, shop.settings.fee_cents)} <span className="muted">(o frete de R$ 4,00 é uma vez só por pedido)</span></p>
           <p>Chave Pix: <b>{shop.settings.pix_key}</b> (PicPay)</p>
           <div className="pixbox">
             <b>Copia e cola do Pix:</b><br />{shop.settings.pix_key}
@@ -78,9 +98,18 @@ function ShopInner() {
           </div>
           {!preview && done.id > 0 && (
             <div style={{ marginTop: 16 }}>
-              <label>Enviar comprovante (imagem ou PDF)</label>
-              <input type="file" accept="image/*,application/pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadReceipt(done.id, f, "pagamento"); }} />
-              {receiptMsg && <p><b>{receiptMsg}</b></p>}
+              {receiptSent ? (
+                <p style={{ color: "#15803d", fontWeight: 700 }}>✅ Comprovante enviado! Aguarde a confirmação do organizador.</p>
+              ) : (
+                <>
+                  <label>Enviar comprovante (imagem ou PDF)</label>
+                  <input key={receiptInputKey} type="file" accept="image/*,application/pdf" onChange={(e) => { setReceiptError(""); setReceiptFile(e.target.files?.[0] || null); }} />
+                  {receiptFile && <p>Arquivo escolhido: <b>{receiptFile.name}</b></p>}
+                  <button type="button" disabled={!receiptFile || receiptUploading} onClick={() => uploadReceipt(done.id, "pagamento")}>{receiptUploading ? "Enviando comprovante..." : "Enviar comprovante"}</button>
+                  {receiptUploading && <p><b>Enviando comprovante...</b></p>}
+                  {receiptError && <p style={{ color: "#b91c1c", fontWeight: 700 }}>{receiptError}</p>}
+                </>
+              )}
             </div>
           )}
           {preview && <p className="muted">No modo de teste o comprovante não é enviado de verdade.</p>}
@@ -104,7 +133,7 @@ function ShopInner() {
       </div>
       <p>Preço: <b>{brl(shop.settings.pack_price_cents)}</b> por pacote de 500g (preço de referência: {brl(shop.settings.list_price_cents)}).<br />
       💡 <b>Quanto mais café a turma pedir junta, mais barato sai pra todo mundo.</b><br />
-      Taxa de R$ 4,00 por pedido, uma vez só, para ir buscar os cafés. Os cafés são entregues em mãos, no trabalho.</p>
+      Frete de R$ 4,00 por pedido, uma vez só, para ir buscar os cafés. Os cafés são entregues em mãos, no trabalho.</p>
       {shop.round?.deadline && <p><b>Prazo desta rodada: {new Date(shop.round.deadline + "T12:00:00").toLocaleDateString("pt-BR")}</b> — depois disso não dá mais para pedir.</p>}
       {closed ? (
         <div className="card"><h2>Pedidos encerrados</h2><p>Esta rodada já foi encerrada. Aguarde a próxima rodada do mês que vem. 🙂</p></div>
@@ -138,7 +167,7 @@ function ShopInner() {
           </div>
           {err && <p style={{ color: "#b91c1c", fontWeight: 700 }}>{err}</p>}
           <div className="totalbar">
-            <div>{packs} pacote(s)<div className="total">{brl(total)}</div><small>{packs > 0 ? breakdown(total, shop.settings.fee_cents) : "Taxa de R$ 4,00 uma vez só por pedido"}</small></div>
+            <div>{packs} pacote(s)<div className="total">{brl(total)}</div><small>{packs > 0 ? breakdown(total, shop.settings.fee_cents) : "Frete de R$ 4,00 uma vez só por pedido"}</small></div>
             <button type="submit" disabled={sending || packs === 0}>{sending ? "Enviando…" : "Fechar pedido (ainda não confirma)"}</button>
           </div>
           <p className="muted">Ao fechar, você vai para a tela de pagamento. O pedido só é confirmado depois que o organizador confirmar seu Pix.</p>

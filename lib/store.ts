@@ -147,7 +147,7 @@ export async function getShop() {
   let coffees: Coffee[] = [];
   let allRounds: Round[] = [];
   if (!useNeon()) {
-    allRounds = mem.rounds;
+    allRounds = [...mem.rounds].sort((a, b) => b.id - a.id);
     const rid = round?.id;
     coffees = mem.coffees.filter((c) => c.active_catalog).map((c) => ({ ...c, active: mem.roundCoffees.find((rc) => rc.round_id === rid && rc.coffee_id === c.id)?.active ?? true }));
   } else {
@@ -300,18 +300,29 @@ export async function confirmDifference(id: number): Promise<Order | null> {
   return getOrder(id);
 }
 
-export async function getAdminData() {
+export async function getAdminData(requestedRoundId?: number | null) {
   await ensureSeeded();
   const shop = await getShop();
+  // Rodada em exibição: a pedida, se existir; senão a aberta; senão a
+  // mais recente. Os pedidos mostrados são SÓ dessa rodada — pedidos de
+  // rodadas anteriores ficam guardados no histórico, nunca somem, mas
+  // não aparecem aqui nem entram na nova rodada.
+  const requested = validId(requestedRoundId);
+  const viewRoundId = requested !== null && shop.rounds.some((r) => r.id === requested)
+    ? requested
+    : shop.round?.id ?? shop.rounds[0]?.id ?? null;
+  const viewRound = shop.rounds.find((r) => r.id === viewRoundId) ?? shop.round ?? null;
   let orders: Order[] = [];
-  if (!useNeon()) {
-    orders = [...mem.orders].sort((a, b) => b.id - a.id);
-  } else {
-    const db = sql();
-    const rows = await db`SELECT id FROM orders ORDER BY id DESC`;
-    for (const r of rows as unknown as { id: number }[]) orders.push((await getOrder(r.id)) as Order);
+  if (viewRoundId !== null) {
+    if (!useNeon()) {
+      orders = mem.orders.filter((o) => o.round_id === viewRoundId).sort((a, b) => b.id - a.id);
+    } else {
+      const db = sql();
+      const rows = await db`SELECT id FROM orders WHERE round_id = ${viewRoundId} ORDER BY id DESC`;
+      for (const r of rows as unknown as { id: number }[]) orders.push((await getOrder(r.id)) as Order);
+    }
   }
-  return { ...shop, orders };
+  return { ...shop, orders, viewRoundId, viewRound };
 }
 
 export async function getSupplier(roundId: number) {
@@ -345,7 +356,7 @@ export async function getSupplier(roundId: number) {
   const money = (c: number) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
   const feeTotal = orders.length * settings.fee_cents;
   const textLines = ["LISTA DO FORNECEDOR — Café Especial", ...lines, "", `Total: ${totalPacks} pacotes (${(totalPacks / 2).toLocaleString("pt-BR")} kg) — ${orders.length} pedidos confirmados`];
-  if (orders.length > 0) textLines.push(`Valores: ${money(totalCents - feeTotal)} de café + ${money(feeTotal)} de taxa = ${money(totalCents)} (taxa de ${money(settings.fee_cents)} uma vez só por pedido)`);
+  if (orders.length > 0) textLines.push(`Valores: ${money(totalCents - feeTotal)} de café + ${money(feeTotal)} de frete = ${money(totalCents)} (frete de ${money(settings.fee_cents)} uma vez só por pedido)`);
   const text = textLines.join("\n");
   return { aggregated, perPerson: orders, totalPacks, totalCents, text };
 }

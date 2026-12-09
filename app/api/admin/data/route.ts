@@ -4,11 +4,13 @@ import { getAdminData, getSupplier } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: Request) {
   if (!isAdmin()) return NextResponse.json({ error: "Faça login no painel." }, { status: 401 });
   try {
-    const data = await getAdminData();
-    const roundId = data.round?.id || data.rounds[0]?.id || 0;
+    const url = new URL(req.url);
+    const requested = Number(url.searchParams.get("roundId"));
+    const data = await getAdminData(Number.isFinite(requested) && requested > 0 ? requested : null);
+    const roundId = data.viewRoundId || 0;
     const supplier = roundId ? await getSupplier(roundId) : { aggregated: [], perPerson: [], totalPacks: 0, totalCents: 0, text: "" };
     const unpaid = data.orders.filter((o) => o.status === "aguardando" || o.balance_due_cents > 0);
     const reminder = unpaid.length
