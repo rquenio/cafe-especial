@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 
-type Order = { id: number; name: string; whatsapp: string; status: string; total_cents: number; paid_cents: number; balance_due_cents: number; credit_cents: number; receipt_sent: boolean; comment: string; items: { coffee_id: number; coffee_name?: string; variant: string; qty: number }[] };
+type Order = { id: number; round_number?: number; name: string; whatsapp: string; status: string; total_cents: number; paid_cents: number; balance_due_cents: number; credit_cents: number; receipt_sent: boolean; comment: string; items: { coffee_id: number; coffee_name?: string; variant: string; qty: number }[] };
 const brl = (c: number) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 // Detalhamento do total: subtotal do café + frete (uma vez só por pedido) = total.
 const breakdown = (total: number, fee: number) => total > 0 ? `${brl(total - fee)} + ${brl(fee)} de frete = ${brl(total)}` : "";
@@ -24,7 +24,7 @@ export default function MeuPedido() {
     setReceipts((r) => ({ ...r, [orderId]: { ...receiptState(orderId), ...patch } }));
   }
 
-  useEffect(() => { fetch("/api/shop").then((r) => r.json()).then(setShop).catch(() => {}); }, []);
+  useEffect(() => { fetch("/api/shop", { cache: "no-store" }).then((r) => r.json()).then(setShop).catch(() => {}); }, []);
 
   async function search() {
     if (searching) return;
@@ -103,7 +103,7 @@ export default function MeuPedido() {
 
       {orders.map((o) => (
         <div className="card" key={o.id}>
-          <h2 style={{ marginTop: 0 }}>Pedido #{o.id} — {statusText[o.status] || o.status}</h2>
+          <h2 style={{ marginTop: 0 }}>Pedido #{o.round_number ?? o.id} — {statusText[o.status] || o.status}</h2>
           <p><b>{o.name}</b></p>
           {o.items.map((i) => <p key={`${i.coffee_id}-${i.variant}`}>{i.qty}x {i.coffee_name} — {i.variant === "moido" ? "moído" : "em grãos"} (500g)</p>)}
           <p>Total: <b>{brl(o.total_cents)}</b> <span className="muted">({shop ? breakdown(o.total_cents, shop.settings.fee_cents) : ""})</span> • Já pago: {brl(o.paid_cents)}</p>
@@ -137,7 +137,7 @@ export default function MeuPedido() {
 
       {editing && shop && (
         <div className="card">
-          <h2>Editar pedido #{editing.id}</h2>
+          <h2>Editar pedido #{editing.round_number ?? editing.id}</h2>
           <p>Você pode editar enquanto a rodada estiver aberta e antes do prazo. O frete de R$ 4,00 é uma só por pedido — se aumentar, você paga só o café a mais.</p>
           {shop.coffees.filter((c) => c.active).map((c) => (
             <div key={c.id}>

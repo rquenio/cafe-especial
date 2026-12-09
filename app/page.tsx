@@ -29,7 +29,7 @@ function ShopInner() {
   const [whatsapp, setWhatsapp] = useState("");
   const [comment, setComment] = useState("");
   const [qty, setQty] = useState<Record<string, number>>({});
-  const [done, setDone] = useState<{ id: number; total: number } | null>(null);
+  const [done, setDone] = useState<{ id: number; total: number; roundNumber?: number } | null>(null);
   const [sending, setSending] = useState(false);
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [receiptUploading, setReceiptUploading] = useState(false);
@@ -45,7 +45,7 @@ function ShopInner() {
   }
 
   useEffect(() => {
-    fetch(`/api/shop${preview ? "?preview=1" : ""}`).then((r) => r.json()).then(setShop).catch(() => setErr("Não consegui carregar a loja. Tente recarregar a página."));
+    fetch(`/api/shop${preview ? "?preview=1" : ""}`, { cache: "no-store" }).then((r) => r.json()).then(setShop).catch(() => setErr("Não consegui carregar a loja. Tente recarregar a página."));
   }, [preview]);
 
   const packs = useMemo(() => Object.values(qty).reduce((s, q) => s + q, 0), [qty]);
@@ -72,7 +72,7 @@ function ShopInner() {
     const data = await res.json();
     setSending(false);
     if (!res.ok) { setErr(data.error || "Não consegui enviar o pedido."); return; }
-    setDone({ id: data.order.id, total: data.order.total_cents });
+    setDone({ id: data.order.id, total: data.order.total_cents, roundNumber: data.order.round_number });
   }
 
   async function uploadReceipt(orderId: number, kind: string) {
@@ -104,7 +104,7 @@ function ShopInner() {
     return (
       <div>
         {preview && <div className="testbanner">MODO DE TESTE — nada aqui é salvo</div>}
-        <h1>Pedido enviado! ✅</h1>
+        <h1>{done.roundNumber ? `Pedido #${done.roundNumber} enviado! ✅` : "Pedido enviado! ✅"}</h1>
         <div className="warning">⚠️ Sem pagar, o pedido NÃO vale.<br />Pague o Pix e envie o comprovante abaixo.</div>
         <div className="card">
           <p className="big">Seu total: <b>{brl(done.total)}</b></p>
@@ -181,7 +181,7 @@ function ShopInner() {
           ))}
           <div className="card">
             <label>Algum comentário? (opcional)</label>
-            <textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Ex.: prefiro torra mais clara" />
+            <textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Ex.: deixe um recado aqui" />
           </div>
           {err && <p style={{ color: "#b91c1c", fontWeight: 700 }}>{err}</p>}
           <div className="totalbar">

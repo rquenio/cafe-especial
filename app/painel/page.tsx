@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 
 type Coffee = { id: number; name: string; region: string; variety: string; notes: string; sweetness: string; acidity: string; body: string; active_catalog: boolean; active?: boolean };
-type Order = { id: number; name: string; whatsapp: string; status: string; total_cents: number; paid_cents: number; balance_due_cents: number; credit_cents: number; receipt_sent: boolean; comment: string; items: { coffee_id: number; coffee_name?: string; variant: string; qty: number }[] };
+type Order = { id: number; round_number?: number; name: string; whatsapp: string; status: string; total_cents: number; paid_cents: number; balance_due_cents: number; credit_cents: number; receipt_sent: boolean; comment: string; items: { coffee_id: number; coffee_name?: string; variant: string; qty: number }[] };
 type Data = {
   settings: { pix_key: string; pack_price_cents: number; fee_cents: number; list_price_cents: number };
   round: { id: number; label: string; deadline: string | null; status: string } | null;
@@ -31,6 +31,12 @@ export default function Painel() {
   const [newRoundDeadline, setNewRoundDeadline] = useState("");
   const [clearing, setClearing] = useState(false);
   const [loggingIn, setLoggingIn] = useState(false);
+  // Contador que muda a cada load(): os campos de doçura/acidez/corpo
+  // são uncontrolled (defaultValue) e o React não atualiza o valor
+  // deles quando os dados mudam — sem remontar o card, o valor salvo
+  // não reaparecia no campo depois de salvar. A chave do card inclui
+  // esse contador, então cada load remonta os campos com o valor salvo.
+  const [coffeeRefresh, setCoffeeRefresh] = useState(0);
   // Feedback imediato de clique: enquanto uma ação está no servidor, o
   // botão fica desabilitado e mostra o que está acontecendo ("Salvando...",
   // "Confirmando..." etc.), para não parecer que o clique não pegou.
@@ -66,10 +72,11 @@ export default function Painel() {
   }
 
   async function load() {
-    const res = await fetch("/api/admin/data");
+    const res = await fetch("/api/admin/data", { cache: "no-store" });
     if (!res.ok) { setLogged(false); return; }
     const d = await res.json();
     setData(d); setLogged(true);
+    setCoffeeRefresh((k) => k + 1);
     const display = d.round ?? d.rounds[0];
     setRoundLabel(display?.label || ""); setRoundDeadline(display?.deadline || "");
   }
@@ -202,7 +209,7 @@ export default function Painel() {
           </div>
           {data.orders.map((o) => (
             <div className="card" key={o.id}>
-              <h2 style={{ marginTop: 0 }}>#{o.id} — {o.name} — {o.status === "aguardando" ? "⏳ Aguardando pagamento" : o.status === "confirmado" ? "✅ Confirmado" : "❌ Cancelado"}</h2>
+              <h2 style={{ marginTop: 0 }}>#{o.round_number ?? o.id} — {o.name} — {o.status === "aguardando" ? "⏳ Aguardando pagamento" : o.status === "confirmado" ? "✅ Confirmado" : "❌ Cancelado"}</h2>
               <p>WhatsApp: {o.whatsapp}</p>
               {o.items.map((i) => <p key={`${i.coffee_id}-${i.variant}`}>{i.qty}x {i.coffee_name} — {i.variant === "moido" ? "moído" : "em grãos"}</p>)}
               <p>Total: <b>{brl(o.total_cents)}</b> <span className="muted">({breakdown(o.total_cents, data.settings.fee_cents)})</span> • Já pago: {brl(o.paid_cents)}{o.balance_due_cents > 0 && <> • <b style={{ color: "#b91c1c" }}>Falta {brl(o.balance_due_cents)} da diferença</b></>}{o.credit_cents > 0 && <> • <b>Devolver {brl(o.credit_cents)}</b></>}</p>
@@ -237,13 +244,14 @@ export default function Painel() {
 
       {tab === "cafes" && (
         <div>
-          <p>Ligue ou desligue os cafés desta rodada. Café desligado some da loja.</p>
+          <p>Ligue ou desligue os cafés da rodada <b>{displayRound?.label || "—"}</b>. Café desligado some da loja.</p>
           {data.coffees.map((c) => (
-            <div className="card" key={c.id}>
+            <div className="card" key={`${c.id}-${coffeeRefresh}`}>
               <h2 style={{ marginTop: 0 }}>{c.name} {c.active ? "🟢 na rodada" : "⚪ fora desta rodada"}</h2>
               <p>{c.region} • {c.variety} • {c.notes}</p>
-              <button disabled={!data.round || busyKey === `toggle-${c.id}`} onClick={() => act({ action: "toggle-coffee", roundId: data.round?.id, coffeeId: c.id, active: !c.active }, `toggle-${c.id}`, "Salvando...")}>{busyKey === `toggle-${c.id}` ? busyLabel : (c.active ? "Desligar nesta rodada" : "Ligar nesta rodada")}</button>
-              {!data.round && <p className="muted">Sem rodada aberta, não dá para ligar/desligar cafés. Crie uma nova rodada na aba “Rodada e preços”.</p>}
+              {(c.sweetness || c.acidity || c.body) && <p>{[c.sweetness && `Doçura: ${c.sweetness}`, c.acidity && `Acidez: ${c.acidity}`, c.body && `Corpo: ${c.body}`].filter(Boolean).join(" • ")}</p>}
+              <button disabled={!displayRound || busyKey === `toggle-${c.id}`} onClick={() => act({ action: "toggle-coffee", roundId: displayRound?.id, coffeeId: c.id, active: !c.active }, `toggle-${c.id}`, "Salvando...")}>{busyKey === `toggle-${c.id}` ? busyLabel : (c.active ? "Desligar nesta rodada" : "Ligar nesta rodada")}</button>
+              {!displayRound && <p className="muted">Ainda não há nenhuma rodada. Crie uma na aba “Rodada e preços”.</p>}
               <div style={{ marginTop: 12 }}>
                 <label>Doçura (opcional)</label><input defaultValue={c.sweetness} id={`sw-${c.id}`} />
                 <label>Acidez (opcional)</label><input defaultValue={c.acidity} id={`ac-${c.id}`} />

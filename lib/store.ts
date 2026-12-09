@@ -18,6 +18,12 @@ export type Order = {
   status: string; total_cents: number; paid_cents: number;
   balance_due_cents: number; credit_cents: number; receipt_sent: boolean;
   comment: string; created_at?: string; items: OrderItem[];
+  // Número do pedido DENTRO da rodada (1º, 2º, 3º...). É derivado:
+  // a posição do pedido na rodada, contando os pedidos dela por id
+  // crescente. Limpar os pedidos zera a contagem e uma rodada nova
+  // começa do 1 — o id global (SERIAL) nunca volta, então ele NÃO
+  // serve para exibir. O id continua sendo a chave interna das APIs.
+  round_number?: number;
 };
 export type Settings = { pix_key: string; pack_price_cents: number; fee_cents: number; list_price_cents: number };
 
@@ -52,14 +58,52 @@ function validItems(items: { coffee_id: number; variant: string; qty: number }[]
 // Monta pedidos completos a partir de 2 consultas em lote (pedidos +
 // itens com nome do café), em vez de 1 consulta por pedido (N+1).
 // A ordem dos pedidos é a mesma das linhas devolvidas.
-function assembleOrders(orderRows: unknown[], itemRows: unknown[]): Order[] {
+async function assembleOrders(orderRows: unknown[], itemRows: unknown[]): Promise<Order[]> {
   const itemsByOrder = new Map<number, OrderItem[]>();
   for (const it of itemRows as unknown as (OrderItem & { order_id: number })[]) {
     const list = itemsByOrder.get(it.order_id) || [];
     list.push({ coffee_id: it.coffee_id, coffee_name: it.coffee_name, variant: it.variant, qty: it.qty });
     itemsByOrder.set(it.order_id, list);
   }
-  return (orderRows as unknown as Order[]).map((o) => ({ ...o, items: itemsByOrder.get(o.id) || [] }));
+  const orders = (orderRows as unknown as Order[]).map((o) => ({ ...o, items: itemsByOrder.get(o.id) || [] }));
+  return attachRoundNumbers(orders);
+}
+
+// Numeração do pedido DENTRO da rodada: 1º pedido da rodada = 1,
+// 2º = 2, etc. (por id crescente). Conta TODOS os pedidos da rodada,
+// não só os da lista passada — senão um filtro (ex.: só confirmados)
+// mudaria o número. Por isso busca todos os (id, round_id) e calcula
+// em memória: a tabela de pedidos é pequena (dezenas por mês).
+// Sem migração de schema e sem coluna nova no banco.
+async function attachRoundNumbers(orders: Order[]): Promise<Order[]> {
+  if (orders.length === 0) return orders;
+  await ensureSeeded();
+  let allIds: { id: number; round_id: number }[];
+  if (!useNeon()) {
+    allIds = mem.orders.map((o) => ({ id: o.id, round_id: o.round_id }));
+  } else {
+    const db = sql();
+    const rows = await db`SELECT id, round_id FROM orders ORDER BY id`;
+    allIds = rows as unknown as { id: number; round_id: number }[];
+  }
+  const posById = new Map<number, number>();
+  const counter = new Map<number, number>();
+  for (const r of allIds) {
+    const n = (counter.get(r.round_id) || 0) + 1;
+    counter.set(r.round_id, n);
+    posById.set(r.id, n);
+  }
+  // Reserva: se um pedido não estiver na lista completa (não deveria
+  // acontecer), numera pela posição dele entre os pedidos passados
+  // da mesma rodada (por id crescente), para nunca exibir "#0".
+  const fbCounter = new Map<number, number>();
+  const fbById = new Map<number, number>();
+  for (const o of [...orders].sort((a, b) => a.id - b.id)) {
+    const n = (fbCounter.get(o.round_id) || 0) + 1;
+    fbCounter.set(o.round_id, n);
+    fbById.set(o.id, n);
+  }
+  return orders.map((o) => ({ ...o, round_number: posById.get(o.id) ?? fbById.get(o.id) ?? 1 }));
 }
 
 // ---------- datas (prazo da rodada) ----------
@@ -218,24 +262,32 @@ export async function getShop() {
   const [settings, round] = await Promise.all([getSettings(), getOpenRound()]);
   let coffees: Coffee[] = [];
   let allRounds: Round[] = [];
+  // A rodada que manda no "ligado/desligado" é a aberta; sem rodada
+  // aberta, é a mais recente (mesmo encerrada). Antes, sem rodada aberta,
+  // todo café voltava a aparecer como ativo — o desligado "não pegava"
+  // e o painel mostrava tudo como "na rodada".
+  // Café sem linha em round_coffees (ex.: cadastrado sem rodada aberta)
+  // usa o padrão do catálogo (ativo), mas um café COM linha desligada
+  // continua desligado: a linha é que manda, não o padrão.
   if (!useNeon()) {
     allRounds = [...mem.rounds].sort((a, b) => b.id - a.id);
-    const rid = round?.id;
-    coffees = mem.coffees.filter((c) => c.active_catalog).map((c) => ({ ...c, active: mem.roundCoffees.find((rc) => rc.round_id === rid && rc.coffee_id === c.id)?.active ?? true }));
+    const display = round ?? allRounds[0] ?? null;
+    coffees = mem.coffees.filter((c) => c.active_catalog).map((c) => ({ ...c, active: display ? (mem.roundCoffees.find((rc) => rc.round_id === display.id && rc.coffee_id === c.id)?.active ?? true) : true }));
   } else {
     const db = sql();
-    // Rodadas + cafés + ativos da rodada em 3 consultas paralelas, e
-    // os ativos vêm numa ÚNICA consulta (antes era 1 SELECT por café).
-    const [rrows, crows, rcRows] = await Promise.all([
+    // Rodadas + cafés em 2 consultas paralelas; os ativos da rodada
+    // exibida vêm numa ÚNICA consulta (antes era 1 SELECT por café).
+    const [rrows, crows] = await Promise.all([
       db`SELECT id, label, deadline, status FROM rounds ORDER BY id DESC`,
       db`SELECT id, name, region, variety, notes, sweetness, acidity, body, active_catalog, sort_order FROM coffees WHERE active_catalog = TRUE ORDER BY sort_order`,
-      round
-        ? db`SELECT coffee_id, active FROM round_coffees WHERE round_id = ${round.id}`
-        : Promise.resolve([] as unknown[]),
     ]);
     allRounds = (rrows as unknown as Record<string, unknown>[]).map((r) => ({ id: r.id as number, label: r.label as string, deadline: normalizeDate(r.deadline), status: r.status as string }));
+    const display = round ?? allRounds[0] ?? null;
+    const rcRows = display
+      ? await db`SELECT coffee_id, active FROM round_coffees WHERE round_id = ${display.id}`
+      : [];
     const activeByCoffee = new Map((rcRows as unknown as { coffee_id: number; active: boolean }[]).map((rc) => [rc.coffee_id, Boolean(rc.active)]));
-    coffees = (crows as unknown as Coffee[]).map((c) => ({ ...c, active: round ? (activeByCoffee.get(c.id) ?? true) : true }));
+    coffees = (crows as unknown as Coffee[]).map((c) => ({ ...c, active: display ? (activeByCoffee.get(c.id) ?? true) : true }));
   }
   return { settings, round, coffees, rounds: allRounds };
 }
@@ -253,7 +305,7 @@ export async function createOrder(input: { name: string; whatsapp: string; comme
   if (!useNeon()) {
     const order: Order = { id: mem.nextOrder++, round_id: round.id, name: input.name, whatsapp: input.whatsapp, status: "aguardando", total_cents: total, paid_cents: 0, balance_due_cents: total, credit_cents: 0, receipt_sent: false, comment: input.comment || "", items: items.map((i) => ({ ...i, coffee_name: memCoffeeName(i.coffee_id) })) };
     mem.orders.push(order);
-    return order;
+    return (await attachRoundNumbers([order]))[0];
   }
   const db = sql();
   const rows = await db`INSERT INTO orders (round_id, name, whatsapp, status, total_cents, paid_cents, balance_due_cents, credit_cents, receipt_sent, comment) VALUES (${round.id}, ${input.name}, ${input.whatsapp}, 'aguardando', ${total}, 0, ${total}, 0, FALSE, ${input.comment || ""}) RETURNING id`;
@@ -267,7 +319,10 @@ export async function getOrder(id: number): Promise<Order | null> {
   if (safeId === null) return null;
   id = safeId;
   await ensureSeeded();
-  if (!useNeon()) return mem.orders.find((o) => o.id === id) || null;
+  if (!useNeon()) {
+    const found = mem.orders.find((o) => o.id === id);
+    return found ? (await attachRoundNumbers([found]))[0] : null;
+  }
   const db = sql();
   // Pedido e itens são independentes: busca em paralelo, não em sequência.
   const [rows, items] = await Promise.all([
@@ -275,14 +330,14 @@ export async function getOrder(id: number): Promise<Order | null> {
     db`SELECT oi.coffee_id, oi.variant, oi.qty, c.name AS coffee_name FROM order_items oi JOIN coffees c ON c.id = oi.coffee_id WHERE oi.order_id = ${id}`,
   ]);
   if (!rows[0]) return null;
-  return { ...(rows[0] as unknown as Order), items: items as unknown as OrderItem[] };
+  return (await attachRoundNumbers([{ ...(rows[0] as unknown as Order), items: items as unknown as OrderItem[] }]))[0];
 }
 
 export async function getOrdersByWhatsApp(whatsapp: string): Promise<Order[]> {
   await ensureSeeded();
   const clean = whatsapp.replace(/\D/g, "");
   if (!useNeon()) {
-    return mem.orders.filter((o) => o.whatsapp.replace(/\D/g, "") === clean).sort((a, b) => b.id - a.id);
+    return attachRoundNumbers(mem.orders.filter((o) => o.whatsapp.replace(/\D/g, "") === clean).sort((a, b) => b.id - a.id));
   }
   const db = sql();
   // 2 consultas em lote em paralelo (pedidos + todos os itens deles),
@@ -321,7 +376,7 @@ export async function editOrder(id: number, itemsInput: { coffee_id: number; var
     order.balance_due_cents = balance;
     order.credit_cents = credit;
     order.receipt_sent = balance > 0 ? false : order.receipt_sent;
-    return order;
+    return (await attachRoundNumbers([order]))[0];
   }
   const db = sql();
   await db`DELETE FROM order_items WHERE order_id = ${id}`;
@@ -341,7 +396,7 @@ export async function setOrderStatus(id: number, status: "confirmado" | "cancela
     o.status = status;
     if (status === "confirmado") { o.paid_cents = Math.max(0, finiteInt(o.total_cents, 0) - finiteInt(o.credit_cents, 0)); o.balance_due_cents = 0; }
     if (status === "cancelado") { o.balance_due_cents = 0; }
-    return o;
+    return (await attachRoundNumbers([o]))[0];
   }
   const db = sql();
   const o = await getOrder(id);
@@ -367,7 +422,7 @@ export async function confirmDifference(id: number): Promise<Order | null> {
     if (!o) return null;
     o.paid_cents = finiteInt(o.total_cents, 0);
     o.balance_due_cents = 0; o.credit_cents = 0; o.status = "confirmado";
-    return o;
+    return (await attachRoundNumbers([o]))[0];
   }
   const db = sql();
   const o = await getOrder(id);
@@ -391,7 +446,7 @@ export async function getAdminData(requestedRoundId?: number | null) {
   let orders: Order[] = [];
   if (viewRoundId !== null) {
     if (!useNeon()) {
-      orders = mem.orders.filter((o) => o.round_id === viewRoundId).sort((a, b) => b.id - a.id);
+      orders = await attachRoundNumbers(mem.orders.filter((o) => o.round_id === viewRoundId).sort((a, b) => b.id - a.id));
     } else {
       const db = sql();
       // 2 consultas em lote em paralelo, em vez de 1 getOrder() por pedido.
@@ -399,7 +454,7 @@ export async function getAdminData(requestedRoundId?: number | null) {
         db`SELECT * FROM orders WHERE round_id = ${viewRoundId} ORDER BY id DESC`,
         db`SELECT oi.order_id, oi.coffee_id, oi.variant, oi.qty, c.name AS coffee_name FROM order_items oi JOIN coffees c ON c.id = oi.coffee_id WHERE oi.order_id IN (SELECT id FROM orders WHERE round_id = ${viewRoundId})`,
       ]);
-      orders = assembleOrders(rows as unknown[], items as unknown[]);
+      orders = await assembleOrders(rows as unknown[], items as unknown[]);
     }
   }
   return { ...shop, orders, viewRoundId, viewRound };
@@ -431,7 +486,7 @@ export async function getSupplier(roundId: number) {
   roundId = safeRoundId;
   await ensureSeeded();
   const settingsPromise = getSettings();
-  const orders = !useNeon()
+  const fetched = !useNeon()
     ? mem.orders.filter((o) => o.round_id === roundId && o.status === "confirmado")
     : await (async () => {
         const db = sql();
@@ -442,6 +497,7 @@ export async function getSupplier(roundId: number) {
         ]);
         return assembleOrders(rows as unknown[], items as unknown[]);
       })();
+  const orders = await attachRoundNumbers(fetched);
   const byCoffee = new Map<string, { coffee: string; variant: string; qty: number }>();
   let totalPacks = 0; let totalCents = 0;
   for (const o of orders) {
@@ -480,11 +536,17 @@ export async function toggleRoundCoffee(roundId: number, coffeeId: number, activ
 
 export async function addCoffee(data: { name: string; region?: string; variety?: string; notes?: string; sweetness?: string; acidity?: string; body?: string }): Promise<Coffee> {
   await ensureSeeded();
+  // O café novo entra ligado na rodada exibida (a aberta, ou a mais
+  // recente se não houver aberta). Antes ele só ganhava linha em
+  // round_coffees com rodada aberta — cadastrado com a rodada fechada,
+  // ele não tinha registro em rodada nenhuma e não aparecia direito.
   if (!useNeon()) {
     const c: Coffee = { id: mem.nextCoffee++, name: data.name, region: data.region || "", variety: data.variety || "", notes: data.notes || "", sweetness: data.sweetness || "", acidity: data.acidity || "", body: data.body || "", active_catalog: true, sort_order: mem.coffees.length };
     mem.coffees.push(c);
-    const open = mem.rounds.find((r) => r.status === "open");
-    if (open) mem.roundCoffees.push({ round_id: open.id, coffee_id: c.id, active: true });
+    const target = mem.rounds.find((r) => r.status === "open") ?? [...mem.rounds].sort((a, b) => b.id - a.id)[0];
+    if (target && !mem.roundCoffees.some((rc) => rc.round_id === target.id && rc.coffee_id === c.id)) {
+      mem.roundCoffees.push({ round_id: target.id, coffee_id: c.id, active: true });
+    }
     return c;
   }
   const db = sql();
@@ -493,22 +555,44 @@ export async function addCoffee(data: { name: string; region?: string; variety?:
   const rows = await db`INSERT INTO coffees (name, region, variety, notes, sweetness, acidity, body, active_catalog, sort_order) VALUES (${data.name}, ${data.region || ""}, ${data.variety || ""}, ${data.notes || ""}, ${data.sweetness || ""}, ${data.acidity || ""}, ${data.body || ""}, TRUE, ${nextSort}) RETURNING *`;
   const c = rows[0] as unknown as Coffee;
   const open = await getOpenRound();
-  if (open) await db`INSERT INTO round_coffees (round_id, coffee_id, active) VALUES (${open.id}, ${c.id}, TRUE) ON CONFLICT DO NOTHING`;
+  let targetId = open?.id ?? null;
+  if (targetId === null) {
+    const latest = await db`SELECT id FROM rounds ORDER BY id DESC LIMIT 1`;
+    targetId = (latest[0]?.id as number | undefined) ?? null;
+  }
+  if (targetId !== null) await db`INSERT INTO round_coffees (round_id, coffee_id, active) VALUES (${targetId}, ${c.id}, TRUE) ON CONFLICT DO NOTHING`;
   return c;
 }
 
 export async function updateCoffee(id: number, data: Partial<Coffee>) {
   id = requireId(id, "Café inválido.");
   await ensureSeeded();
+  // Mescla com o que já está salvo: um update parcial nunca apaga os
+  // outros campos com "". Antes, qualquer campo não enviado virava ""
+  // no banco — era assim que doçura/acidez/corpo podiam sumir.
+  // Se o café não existir, erro claro em vez de "Pronto!" falso.
   if (!useNeon()) {
     const c = mem.coffees.find((x) => x.id === id);
-    if (c) Object.assign(c, data);
-    return c || null;
+    if (!c) throw new Error("Café não encontrado.");
+    for (const k of ["name", "region", "variety", "notes", "sweetness", "acidity", "body"] as const) {
+      if (data[k] !== undefined) c[k] = data[k] as string;
+    }
+    return c;
   }
   const db = sql();
-  const rows = await db`UPDATE coffees SET name = ${data.name ?? ""}, region = ${data.region ?? ""}, variety = ${data.variety ?? ""}, notes = ${data.notes ?? ""}, sweetness = ${data.sweetness ?? ""}, acidity = ${data.acidity ?? ""}, body = ${data.body ?? ""} WHERE id = ${id} RETURNING *`;
-  // Nome vazio não deve apagar: se o painel mandou só parte, o update acima
-  // usa os valores enviados; o painel sempre envia todos os campos.
+  const cur = await db`SELECT * FROM coffees WHERE id = ${id}`;
+  if (!cur[0]) throw new Error("Café não encontrado.");
+  const curC = cur[0] as unknown as Coffee;
+  const next = {
+    name: data.name ?? curC.name,
+    region: data.region ?? curC.region,
+    variety: data.variety ?? curC.variety,
+    notes: data.notes ?? curC.notes,
+    sweetness: data.sweetness ?? curC.sweetness,
+    acidity: data.acidity ?? curC.acidity,
+    body: data.body ?? curC.body,
+  };
+  const rows = await db`UPDATE coffees SET name = ${next.name}, region = ${next.region}, variety = ${next.variety}, notes = ${next.notes}, sweetness = ${next.sweetness}, acidity = ${next.acidity}, body = ${next.body} WHERE id = ${id} RETURNING *`;
   return (rows[0] as unknown as Coffee) || null;
 }
 
@@ -543,19 +627,34 @@ export async function setRoundStatus(id: number, status: "open" | "closed") {
 export async function createRound(label: string, deadline: string | null): Promise<Round> {
   const cleanDeadline = validateDeadline(deadline);
   await ensureSeeded();
+  // A nova rodada HERDA o ligado/desligado da rodada anterior: café
+  // desligado continua desligado no mês seguinte. Antes, criar a rodada
+  // ligava TODOS os cafés de novo — o desligado "não pegava" e voltava
+  // a aparecer na loja no mês seguinte. Café sem registro na rodada
+  // anterior entra ligado (padrão do catálogo).
   if (!useNeon()) {
+    const prev = mem.rounds.find((r) => r.status === "open") ?? [...mem.rounds].sort((a, b) => b.id - a.id)[0];
+    const flagByCoffee = new Map(
+      (prev ? mem.roundCoffees.filter((rc) => rc.round_id === prev.id) : []).map((rc) => [rc.coffee_id, rc.active])
+    );
     for (const r of mem.rounds) if (r.status === "open") r.status = "closed";
     const round: Round = { id: mem.nextRound++, label, deadline: cleanDeadline, status: "open" };
     mem.rounds.push(round);
-    mem.roundCoffees.push(...mem.coffees.filter((c) => c.active_catalog).map((c) => ({ round_id: round.id, coffee_id: c.id, active: true })));
+    mem.roundCoffees.push(...mem.coffees.filter((c) => c.active_catalog).map((c) => ({ round_id: round.id, coffee_id: c.id, active: flagByCoffee.get(c.id) ?? true })));
     return round;
   }
   const db = sql();
+  const prevRows = await db`SELECT id FROM rounds WHERE status = 'open' ORDER BY id DESC LIMIT 1`;
+  const prevId = (prevRows[0]?.id as number | undefined) ?? null;
+  const prevFlags = prevId !== null
+    ? await db`SELECT coffee_id, active FROM round_coffees WHERE round_id = ${prevId}`
+    : [];
+  const flagByCoffee = new Map((prevFlags as unknown as { coffee_id: number; active: boolean }[]).map((f) => [f.coffee_id, Boolean(f.active)]));
   await db`UPDATE rounds SET status = 'closed' WHERE status = 'open'`;
   const rows = await db`INSERT INTO rounds (label, deadline, status) VALUES (${label}, ${cleanDeadline}, 'open') RETURNING id, label, deadline, status`;
   const round = { ...rows[0], deadline: normalizeDate((rows[0] as unknown as Record<string, unknown>).deadline) } as unknown as Round;
   const coffees = await db`SELECT id FROM coffees WHERE active_catalog = TRUE`;
-  await Promise.all((coffees as unknown as { id: number }[]).map((c) => db`INSERT INTO round_coffees (round_id, coffee_id, active) VALUES (${round.id}, ${c.id}, TRUE)`));
+  await Promise.all((coffees as unknown as { id: number }[]).map((c) => db`INSERT INTO round_coffees (round_id, coffee_id, active) VALUES (${round.id}, ${c.id}, ${flagByCoffee.get(c.id) ?? true})`));
   return round;
 }
 
