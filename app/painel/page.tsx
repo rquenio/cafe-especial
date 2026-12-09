@@ -12,6 +12,8 @@ type Data = {
   reminder: string;
 };
 const brl = (c: number) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+// Detalhamento do total: subtotal do café + taxa (uma vez só por pedido) = total.
+const breakdown = (total: number, fee: number) => total > 0 ? `${brl(total - fee)} + ${brl(fee)} de taxa = ${brl(total)}` : "";
 
 export default function Painel() {
   const [pw, setPw] = useState("");
@@ -96,7 +98,7 @@ export default function Painel() {
               <h2 style={{ marginTop: 0 }}>#{o.id} — {o.name} — {o.status === "aguardando" ? "⏳ Aguardando pagamento" : o.status === "confirmado" ? "✅ Confirmado" : "❌ Cancelado"}</h2>
               <p>WhatsApp: {o.whatsapp}</p>
               {o.items.map((i) => <p key={`${i.coffee_id}-${i.variant}`}>{i.qty}x {i.coffee_name} — {i.variant === "moido" ? "moído" : "em grãos"}</p>)}
-              <p>Total: <b>{brl(o.total_cents)}</b> • Já pago: {brl(o.paid_cents)}{o.balance_due_cents > 0 && <> • <b style={{ color: "#b91c1c" }}>Falta {brl(o.balance_due_cents)} da diferença</b></>}{o.credit_cents > 0 && <> • <b>Devolver {brl(o.credit_cents)}</b></>}</p>
+              <p>Total: <b>{brl(o.total_cents)}</b> <span className="muted">({breakdown(o.total_cents, data.settings.fee_cents)})</span> • Já pago: {brl(o.paid_cents)}{o.balance_due_cents > 0 && <> • <b style={{ color: "#b91c1c" }}>Falta {brl(o.balance_due_cents)} da diferença</b></>}{o.credit_cents > 0 && <> • <b>Devolver {brl(o.credit_cents)}</b></>}</p>
               {o.comment && <p>Comentário: {o.comment}</p>}
               {o.receipt_sent && <p>📎 Comprovante enviado — <button className="secondary" onClick={async () => { const r = await (await fetch("/api/admin/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "receipt", orderId: o.id }) })).json(); const url = r.receipt?.blob_url || r.receipt?.data_base64; if (url) window.open(url, "_blank"); else alert("Não consegui abrir o comprovante."); }}>Ver comprovante</button></p>}
               {o.status === "aguardando" && <button onClick={() => act({ action: "confirm-order", orderId: o.id })}>Confirmar pagamento</button>}{" "}
@@ -169,10 +171,11 @@ export default function Painel() {
           <h2>Lista do fornecedor — só pedidos confirmados ({confirmed.length})</h2>
           {data.supplier.aggregated.map((a) => <p key={`${a.coffee}-${a.variant}`}>{a.qty}x {a.coffee} — {a.variant === "moido" ? "moído" : "em grãos"} (500g)</p>)}
           <p><b>Total: {data.supplier.totalPacks} pacotes ({(data.supplier.totalPacks / 2).toLocaleString("pt-BR")} kg)</b></p>
+          {confirmed.length > 0 && <p><b>Valores: {brl(data.supplier.totalCents - confirmed.length * data.settings.fee_cents)} de café + {brl(confirmed.length * data.settings.fee_cents)} de taxa = {brl(data.supplier.totalCents)}</b> <span className="muted">(taxa de {brl(data.settings.fee_cents)} uma vez só por pedido)</span></p>}
           <pre>{data.supplier.text}</pre>
           <button className="secondary" onClick={() => navigator.clipboard?.writeText(data.supplier.text)}>Copiar lista</button>
           <h2>Por pessoa</h2>
-          {confirmed.map((o) => <p key={o.id}><b>{o.name}:</b> {o.items.map((i) => `${i.qty}x ${i.coffee_name} (${i.variant === "moido" ? "moído" : "grãos"})`).join(", ")} — {brl(o.total_cents)}</p>)}
+          {confirmed.map((o) => <p key={o.id}><b>{o.name}:</b> {o.items.map((i) => `${i.qty}x ${i.coffee_name} (${i.variant === "moido" ? "moído" : "grãos"})`).join(", ")} — {brl(o.total_cents)} ({breakdown(o.total_cents, data.settings.fee_cents)})</p>)}
         </div>
       )}
 

@@ -291,7 +291,12 @@ export async function getSupplier(roundId: number) {
   }
   const aggregated = [...byCoffee.values()].sort((a, b) => a.coffee.localeCompare(b.coffee, "pt-BR") || a.variant.localeCompare(b.variant, "pt-BR"));
   const lines = aggregated.map((a) => `${a.qty}x ${a.coffee} — ${a.variant === "moido" ? "moído" : "em grãos"} (500g)`);
-  const text = ["LISTA DO FORNECEDOR — Café Especial", ...lines, "", `Total: ${totalPacks} pacotes (${(totalPacks / 2).toLocaleString("pt-BR")} kg) — ${orders.length} pedidos confirmados`].join("\n");
+  const settings = await getSettings();
+  const money = (c: number) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  const feeTotal = orders.length * settings.fee_cents;
+  const textLines = ["LISTA DO FORNECEDOR — Café Especial", ...lines, "", `Total: ${totalPacks} pacotes (${(totalPacks / 2).toLocaleString("pt-BR")} kg) — ${orders.length} pedidos confirmados`];
+  if (orders.length > 0) textLines.push(`Valores: ${money(totalCents - feeTotal)} de café + ${money(feeTotal)} de taxa = ${money(totalCents)} (taxa de ${money(settings.fee_cents)} uma vez só por pedido)`);
+  const text = textLines.join("\n");
   return { aggregated, perPerson: orders, totalPacks, totalCents, text };
 }
 

@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 
 type Order = { id: number; name: string; whatsapp: string; status: string; total_cents: number; paid_cents: number; balance_due_cents: number; credit_cents: number; receipt_sent: boolean; comment: string; items: { coffee_id: number; coffee_name?: string; variant: string; qty: number }[] };
 const brl = (c: number) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+// Detalhamento do total: subtotal do café + taxa (uma vez só por pedido) = total.
+const breakdown = (total: number, fee: number) => total > 0 ? `${brl(total - fee)} + ${brl(fee)} de taxa = ${brl(total)}` : "";
 const statusText: Record<string, string> = { aguardando: "⏳ Aguardando pagamento", confirmado: "✅ Confirmado", cancelado: "❌ Cancelado" };
 
 export default function MeuPedido() {
@@ -68,8 +70,8 @@ export default function MeuPedido() {
           <h2 style={{ marginTop: 0 }}>Pedido #{o.id} — {statusText[o.status] || o.status}</h2>
           <p><b>{o.name}</b></p>
           {o.items.map((i) => <p key={`${i.coffee_id}-${i.variant}`}>{i.qty}x {i.coffee_name} — {i.variant === "moido" ? "moído" : "em grãos"} (500g)</p>)}
-          <p>Total: <b>{brl(o.total_cents)}</b> • Já pago: {brl(o.paid_cents)}</p>
-          {o.balance_due_cents > 0 && <p style={{ color: "#b91c1c", fontWeight: 700 }}>⚠️ Falta pagar: {brl(o.balance_due_cents)} — sem pagar, o pedido NÃO vale.</p>}
+          <p>Total: <b>{brl(o.total_cents)}</b> <span className="muted">({shop ? breakdown(o.total_cents, shop.settings.fee_cents) : ""})</span> • Já pago: {brl(o.paid_cents)}</p>
+          {o.balance_due_cents > 0 && <p style={{ color: "#b91c1c", fontWeight: 700 }}>⚠️ Falta pagar: {brl(o.balance_due_cents)}{o.status === "confirmado" ? " (só o café a mais — sem nova taxa)" : ""} — sem pagar, o pedido NÃO vale.</p>}
           {o.credit_cents > 0 && <p><b>Valor a devolver/acertar: {brl(o.credit_cents)}</b> — fale com o organizador.</p>}
           {o.status !== "cancelado" && (
             <div>
@@ -99,7 +101,7 @@ export default function MeuPedido() {
               ))}
             </div>
           ))}
-          <p className="big">Novo total: <b>{brl(newTotal)}</b> • Já pago: {brl(editing.paid_cents)} • {diff > 0 ? `Falta pagar (só café): ${brl(diff)}` : diff < 0 ? `A devolver: ${brl(-diff)}` : "Sem diferença"}</p>
+          <p className="big">Novo total: <b>{brl(newTotal)}</b> <span className="muted">({breakdown(newTotal, shop.settings.fee_cents)})</span> • Já pago: {brl(editing.paid_cents)} • {diff > 0 ? `Falta pagar (só café): ${brl(diff)}` : diff < 0 ? `A devolver: ${brl(-diff)}` : "Sem diferença"}</p>
           <button onClick={saveEdit} disabled={packs === 0}>Salvar edição</button>{" "}
           <button className="secondary" onClick={() => setEditing(null)}>Cancelar edição</button>
         </div>

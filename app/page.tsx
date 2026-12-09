@@ -6,6 +6,8 @@ type Coffee = { id: number; name: string; region: string; variety: string; notes
 type Shop = { settings: { pix_key: string; pack_price_cents: number; fee_cents: number; list_price_cents: number }; round: { id: number; label: string; deadline: string | null; status: string } | null; coffees: Coffee[]; preview?: boolean };
 
 const brl = (c: number) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+// Detalhamento do total: subtotal do café + taxa (uma vez só por pedido) = total.
+const breakdown = (total: number, fee: number) => total > 0 ? `${brl(total - fee)} + ${brl(fee)} de taxa = ${brl(total)}` : "";
 
 function ShopInner() {
   const params = useSearchParams();
@@ -68,6 +70,7 @@ function ShopInner() {
         <div className="warning">⚠️ Sem pagar, o pedido NÃO vale.<br />Pague o Pix e envie o comprovante abaixo.</div>
         <div className="card">
           <p className="big">Seu total: <b>{brl(done.total)}</b></p>
+          <p>{breakdown(done.total, shop.settings.fee_cents)} <span className="muted">(a taxa é uma vez só por pedido)</span></p>
           <p>Chave Pix: <b>{shop.settings.pix_key}</b> (PicPay)</p>
           <div className="pixbox">
             <b>Copia e cola do Pix:</b><br />{shop.settings.pix_key}
@@ -135,7 +138,7 @@ function ShopInner() {
           </div>
           {err && <p style={{ color: "#b91c1c", fontWeight: 700 }}>{err}</p>}
           <div className="totalbar">
-            <div>{packs} pacote(s)<div className="total">{brl(total)}</div><small>já inclui a taxa de R$ 4,00 (uma vez só)</small></div>
+            <div>{packs} pacote(s)<div className="total">{brl(total)}</div><small>{packs > 0 ? breakdown(total, shop.settings.fee_cents) : "Taxa de R$ 4,00 uma vez só por pedido"}</small></div>
             <button type="submit" disabled={sending || packs === 0}>{sending ? "Enviando…" : "Fechar pedido (ainda não confirma)"}</button>
           </div>
           <p className="muted">Ao fechar, você vai para a tela de pagamento. O pedido só é confirmado depois que o organizador confirmar seu Pix.</p>
