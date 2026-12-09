@@ -8,24 +8,44 @@ import {
 
 export const dynamic = "force-dynamic";
 
+// Todo id que chega do painel passa por aqui: Number(undefined) vira NaN
+// e o Neon rejeita NaN em coluna integer com
+// "invalid input syntax for type integer: NaN". Id inválido vira 400
+// com mensagem clara, nunca chega ao banco.
+function validId(value: unknown): number | null {
+  const n = Number(value);
+  return Number.isFinite(n) && Math.trunc(n) > 0 ? Math.trunc(n) : null;
+}
+function badId() {
+  return NextResponse.json({ error: "Identificador inválido." }, { status: 400 });
+}
+
 export async function POST(req: Request) {
   if (!isAdmin()) return NextResponse.json({ error: "Faça login no painel." }, { status: 401 });
   try {
     const body = await req.json();
     const a = String(body.action || "");
-    if (a === "confirm-order") await setOrderStatus(Number(body.orderId), "confirmado");
-    else if (a === "cancel-order") await setOrderStatus(Number(body.orderId), "cancelado");
-    else if (a === "confirm-difference") await confirmDifference(Number(body.orderId));
-    else if (a === "toggle-coffee") await toggleRoundCoffee(Number(body.roundId), Number(body.coffeeId), Boolean(body.active));
+    let orderId: number | null;
+    let roundId: number | null;
+    let coffeeId: number | null;
+    if (a === "confirm-order") { orderId = validId(body.orderId); if (orderId === null) return badId(); await setOrderStatus(orderId, "confirmado"); }
+    else if (a === "cancel-order") { orderId = validId(body.orderId); if (orderId === null) return badId(); await setOrderStatus(orderId, "cancelado"); }
+    else if (a === "confirm-difference") { orderId = validId(body.orderId); if (orderId === null) return badId(); await confirmDifference(orderId); }
+    else if (a === "toggle-coffee") {
+      roundId = validId(body.roundId); coffeeId = validId(body.coffeeId);
+      if (roundId === null || coffeeId === null) return badId();
+      await toggleRoundCoffee(roundId, coffeeId, Boolean(body.active));
+    }
     else if (a === "add-coffee") await addCoffee(body.coffee || {});
-    else if (a === "update-coffee") await updateCoffee(Number(body.coffeeId), body.coffee || {});
-    else if (a === "catalog-coffee") await setCoffeeCatalog(Number(body.coffeeId), Boolean(body.active));
-    else if (a === "update-round") await updateRound(Number(body.roundId), String(body.label || ""), body.deadline || null);
-    else if (a === "set-round-status") await setRoundStatus(Number(body.roundId), body.status === "closed" ? "closed" : "open");
+    else if (a === "update-coffee") { coffeeId = validId(body.coffeeId); if (coffeeId === null) return badId(); await updateCoffee(coffeeId, body.coffee || {}); }
+    else if (a === "catalog-coffee") { coffeeId = validId(body.coffeeId); if (coffeeId === null) return badId(); await setCoffeeCatalog(coffeeId, Boolean(body.active)); }
+    else if (a === "update-round") { roundId = validId(body.roundId); if (roundId === null) return badId(); await updateRound(roundId, String(body.label || ""), body.deadline || null); }
+    else if (a === "set-round-status") { roundId = validId(body.roundId); if (roundId === null) return badId(); await setRoundStatus(roundId, body.status === "closed" ? "closed" : "open"); }
     else if (a === "create-round") await createRound(String(body.label || "Nova rodada"), body.deadline || null);
     else if (a === "update-settings") await updateSettings(body.settings || {});
     else if (a === "receipt") {
-      const r = await getReceipt(Number(body.orderId));
+      orderId = validId(body.orderId); if (orderId === null) return badId();
+      const r = await getReceipt(orderId);
       return NextResponse.json({ receipt: r });
     } else return NextResponse.json({ error: "Ação desconhecida." }, { status: 400 });
     return NextResponse.json({ ok: true });

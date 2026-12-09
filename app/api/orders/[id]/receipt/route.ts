@@ -8,7 +8,9 @@ export const dynamic = "force-dynamic";
 // Sem ele: guarda em base64 no banco (funciona, ocupa mais espaço).
 export async function POST(req: Request, { params }: { params: { id: string } }) {
   try {
-    const order = await getOrder(Number(params.id));
+    const id = Number(params.id);
+    if (!Number.isFinite(id) || Math.trunc(id) <= 0) return NextResponse.json({ error: "Pedido inválido." }, { status: 400 });
+    const order = await getOrder(Math.trunc(id));
     if (!order) return NextResponse.json({ error: "Pedido não encontrado." }, { status: 404 });
     const form = await req.formData();
     const file = form.get("file") as File | null;
@@ -29,7 +31,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       const buf = Buffer.from(await file.arrayBuffer());
       dataBase64 = `data:${file.type};base64,${buf.toString("base64")}`;
     }
-    await saveReceipt(Number(params.id), kind, file.name, file.type, blobUrl, dataBase64);
+    await saveReceipt(Math.trunc(id), kind, file.name, file.type, blobUrl, dataBase64);
     return NextResponse.json({ ok: true });
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 });

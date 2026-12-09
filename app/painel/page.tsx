@@ -45,6 +45,12 @@ export default function Painel() {
   }
 
   async function act(body: Record<string, unknown>) {
+    // Trava de segurança: ações que precisam de rodada nunca mandam
+    // roundId vazio — Number(undefined) vira NaN e o banco rejeita.
+    if (["update-round", "set-round-status", "toggle-coffee"].includes(String(body.action)) && (body.roundId === undefined || body.roundId === null)) {
+      setMsg("Não há rodada aberta. Crie uma nova rodada na aba “Rodada e preços”.");
+      return;
+    }
     const res = await fetch("/api/admin/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const d = await res.json().catch(() => ({}));
     if (!res.ok) setMsg(d.error || "Não consegui fazer isso.");
@@ -116,7 +122,8 @@ export default function Painel() {
             <div className="card" key={c.id}>
               <h2 style={{ marginTop: 0 }}>{c.name} {c.active ? "🟢 na rodada" : "⚪ fora desta rodada"}</h2>
               <p>{c.region} • {c.variety} • {c.notes}</p>
-              <button onClick={() => act({ action: "toggle-coffee", roundId: data.round?.id, coffeeId: c.id, active: !c.active })}>{c.active ? "Desligar nesta rodada" : "Ligar nesta rodada"}</button>
+              <button disabled={!data.round} onClick={() => act({ action: "toggle-coffee", roundId: data.round?.id, coffeeId: c.id, active: !c.active })}>{c.active ? "Desligar nesta rodada" : "Ligar nesta rodada"}</button>
+              {!data.round && <p className="muted">Sem rodada aberta, não dá para ligar/desligar cafés. Crie uma nova rodada na aba “Rodada e preços”.</p>}
               <div style={{ marginTop: 12 }}>
                 <label>Doçura (opcional)</label><input defaultValue={c.sweetness} id={`sw-${c.id}`} />
                 <label>Acidez (opcional)</label><input defaultValue={c.acidity} id={`ac-${c.id}`} />
@@ -140,15 +147,21 @@ export default function Painel() {
         <div>
           <div className="card">
             <h2>Rodada atual</h2>
-            <label>Nome da rodada</label><input value={roundLabel} onChange={(e) => setRoundLabel(e.target.value)} placeholder="Ex.: Dezembro 2026" />
-            <label>Prazo (data final para pedir)</label><input type="date" value={roundDeadline} onChange={(e) => setRoundDeadline(e.target.value)} />
-            <button onClick={() => act({ action: "update-round", roundId: data.round?.id, label: roundLabel, deadline: roundDeadline || null })}>Salvar nome e prazo</button>
-            <p style={{ marginTop: 16 }}>
-              {data.round?.status === "open"
-                ? <button className="danger" onClick={() => act({ action: "set-round-status", roundId: data.round?.id, status: "closed" })}>Encerrar pedidos</button>
-                : <button onClick={() => act({ action: "set-round-status", roundId: data.round?.id, status: "open" })}>Reabrir pedidos</button>}
-            </p>
-            <p className="muted">Ao encerrar, a loja mostra “Pedidos encerrados” e bloqueia novos pedidos, mas os pedidos e a lista do fornecedor continuam visíveis aqui.</p>
+            {!data.round ? (
+              <p><b>Não há rodada aberta. Crie uma nova rodada abaixo, no card “Abrir rodada do mês seguinte”.</b></p>
+            ) : (
+              <>
+                <label>Nome da rodada</label><input value={roundLabel} onChange={(e) => setRoundLabel(e.target.value)} placeholder="Ex.: Dezembro 2026" />
+                <label>Prazo (data final para pedir)</label><input type="date" value={roundDeadline} onChange={(e) => setRoundDeadline(e.target.value)} />
+                <button onClick={() => act({ action: "update-round", roundId: data.round?.id, label: roundLabel, deadline: roundDeadline || null })}>Salvar nome e prazo</button>
+                <p style={{ marginTop: 16 }}>
+                  {data.round?.status === "open"
+                    ? <button className="danger" onClick={() => act({ action: "set-round-status", roundId: data.round?.id, status: "closed" })}>Encerrar pedidos</button>
+                    : <button onClick={() => act({ action: "set-round-status", roundId: data.round?.id, status: "open" })}>Reabrir pedidos</button>}
+                </p>
+                <p className="muted">Ao encerrar, a loja mostra “Pedidos encerrados” e bloqueia novos pedidos, mas os pedidos e a lista do fornecedor continuam visíveis aqui.</p>
+              </>
+            )}
           </div>
           <div className="card">
             <h2>Abrir rodada do mês seguinte</h2>

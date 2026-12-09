@@ -24,6 +24,31 @@ export type Settings = { pix_key: string; pack_price_cents: number; fee_cents: n
 const useNeon = () => Boolean(process.env.DATABASE_URL);
 const sql = () => neon(process.env.DATABASE_URL as string);
 
+// ---------- proteção contra NaN ----------
+// O Neon/Postgres rejeita NaN em coluna integer com
+// "invalid input syntax for type integer: NaN". Todo número que
+// chega do cliente, do JSON ou do banco passa por aqui antes de
+// ir para uma coluna integer: se não for um número finito, vira
+// o valor de segurança (ou erro claro em português), nunca NaN.
+function finiteInt(value: unknown, fallback: number): number {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? Math.trunc(n) : fallback;
+}
+function validId(value: unknown): number | null {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) && Math.trunc(n) > 0 ? Math.trunc(n) : null;
+}
+function requireId(value: unknown, what = "Identificador inválido."): number {
+  const id = validId(value);
+  if (id === null) throw new Error(what);
+  return id;
+}
+function validItems(items: { coffee_id: number; variant: string; qty: number }[]): { coffee_id: number; variant: string; qty: number }[] {
+  return (items || [])
+    .map((i) => ({ coffee_id: validId(i?.coffee_id) ?? 0, variant: i?.variant === "graos" ? "graos" : "moido", qty: finiteInt(i?.qty, 0) }))
+    .filter((i) => i.coffee_id > 0 && i.qty > 0);
+}
+
 // ---------- memória (sem banco) ----------
 type Mem = {
   seeded: boolean; settings: Settings;
@@ -82,7 +107,7 @@ export async function ensureSeeded(): Promise<void> {
       const rid = r[0].id as number;
       const all = await db`SELECT id, sort_order FROM coffees ORDER BY sort_order`;
       for (const row of all) {
-        const active = COFFEES[row.sort_order as number].activeInFirstRound;
+        const active = COFFEES[row.sort_order as number]?.activeInFirstRound ?? true;
         await db`INSERT INTO round_coffees (round_id, coffee_id, active) VALUES (${rid}, ${row.id}, ${active})`;
       }
     }
@@ -91,11 +116,19 @@ export async function ensureSeeded(): Promise<void> {
 
 export async function getSettings(): Promise<Settings> {
   await ensureSeeded();
-  if (!useNeon()) return mem.settings;
+  if (!useNeon()) return { ...mem.settings, pack_price_cents: finiteInt(mem.settings.pack_price_cents, PACK_PRICE_CENTS), fee_cents: finiteInt(mem.settings.fee_cents, FEE_CENTS), list_price_cents: finiteInt(mem.settings.list_price_cents, LIST_PRICE_CENTS) };
   const db = sql();
   const rows = await db`SELECT pix_key, pack_price_cents, fee_cents, list_price_cents FROM settings WHERE id = 1`;
   if (!rows[0]) return { pix_key: PIX_KEY, pack_price_cents: PACK_PRICE_CENTS, fee_cents: FEE_CENTS, list_price_cents: LIST_PRICE_CENTS };
-  return rows[0] as unknown as Settings;
+  const r = rows[0] as unknown as Record<string, unknown>;
+  // Higieniza: se algum valor vier nulo, inválido ou NaN do banco,
+  // usa o padrão do catálogo em vez de devolver NaN para o pedido.
+  return {
+    pix_key: typeof r.pix_key === "string" && r.pix_key ? r.pix_key : PIX_KEY,
+    pack_price_cents: finiteInt(r.pack_price_cents, PACK_PRICE_CENTS),
+    fee_cents: finiteInt(r.fee_cents, FEE_CENTS),
+    list_price_cents: finiteInt(r.list_price_cents, LIST_PRICE_CENTS),
+  };
 }
 
 export async function getOpenRound(): Promise<Round | null> {
@@ -140,11 +173,12 @@ export async function createOrder(input: { name: string; whatsapp: string; comme
   const round = await getOpenRound();
   if (!round) throw new Error("Não há uma rodada aberta no momento.");
   if (round.deadline && new Date(round.deadline + "T23:59:59") < new Date()) throw new Error("O prazo desta rodada já passou.");
-  const items = input.items.filter((i) => i.qty > 0);
+  const items = validItems(input.items);
   if (items.length === 0) throw new Error("Escolha pelo menos 1 pacote de café.");
   const settings = await getSettings();
   const packs = items.reduce((s, i) => s + i.qty, 0);
   const total = packs * settings.pack_price_cents + settings.fee_cents;
+  if (!Number.isFinite(total) || total <= 0) throw new Error("Valor do pedido inválido.");
   if (!useNeon()) {
     const order: Order = { id: mem.nextOrder++, round_id: round.id, name: input.name, whatsapp: input.whatsapp, status: "aguardando", total_cents: total, paid_cents: 0, balance_due_cents: total, credit_cents: 0, receipt_sent: false, comment: input.comment || "", items: items.map((i) => ({ ...i, coffee_name: memCoffeeName(i.coffee_id) })) };
     mem.orders.push(order);
@@ -158,6 +192,9 @@ export async function createOrder(input: { name: string; whatsapp: string; comme
 }
 
 export async function getOrder(id: number): Promise<Order | null> {
+  const safeId = validId(id);
+  if (safeId === null) return null;
+  id = safeId;
   await ensureSeeded();
   if (!useNeon()) return mem.orders.find((o) => o.id === id) || null;
   const db = sql();
@@ -181,6 +218,7 @@ export async function getOrdersByWhatsApp(whatsapp: string): Promise<Order[]> {
 }
 
 export async function editOrder(id: number, itemsInput: { coffee_id: number; variant: string; qty: number }[]): Promise<Order> {
+  id = requireId(id, "Pedido inválido.");
   await ensureSeeded();
   const order = await getOrder(id);
   if (!order) throw new Error("Pedido não encontrado.");
@@ -188,14 +226,17 @@ export async function editOrder(id: number, itemsInput: { coffee_id: number; var
   const round = await getOpenRound();
   if (!round || round.id !== order.round_id) throw new Error("A rodada deste pedido já foi encerrada.");
   if (round.deadline && new Date(round.deadline + "T23:59:59") < new Date()) throw new Error("O prazo desta rodada já passou.");
-  const items = itemsInput.filter((i) => i.qty > 0);
+  const items = validItems(itemsInput);
   if (items.length === 0) throw new Error("Escolha pelo menos 1 pacote de café.");
   const settings = await getSettings();
   const packs = items.reduce((s, i) => s + i.qty, 0);
   const newTotal = packs * settings.pack_price_cents + settings.fee_cents;
+  if (!Number.isFinite(newTotal) || newTotal <= 0) throw new Error("Valor do pedido inválido.");
   // A taxa de R$ 4,00 é uma só por pedido: o novo total já inclui a taxa
   // uma única vez, então a diferença é só o café a mais (ou a menos).
-  const diff = newTotal - order.paid_cents;
+  const paid = finiteInt(order.paid_cents, 0);
+  const diff = newTotal - paid;
+  if (!Number.isFinite(diff)) throw new Error("Valor do pedido inválido.");
   const balance = diff > 0 ? diff : 0;
   const credit = diff < 0 ? -diff : 0;
   if (!useNeon()) {
@@ -214,12 +255,15 @@ export async function editOrder(id: number, itemsInput: { coffee_id: number; var
 }
 
 export async function setOrderStatus(id: number, status: "confirmado" | "cancelado" | "aguardando"): Promise<Order | null> {
+  const safeId = validId(id);
+  if (safeId === null) return null;
+  id = safeId;
   await ensureSeeded();
   if (!useNeon()) {
     const o = mem.orders.find((x) => x.id === id);
     if (!o) return null;
     o.status = status;
-    if (status === "confirmado") { o.paid_cents = o.total_cents - o.credit_cents; if (o.paid_cents < 0) o.paid_cents = 0; o.balance_due_cents = 0; }
+    if (status === "confirmado") { o.paid_cents = Math.max(0, finiteInt(o.total_cents, 0) - finiteInt(o.credit_cents, 0)); o.balance_due_cents = 0; }
     if (status === "cancelado") { o.balance_due_cents = 0; }
     return o;
   }
@@ -227,7 +271,7 @@ export async function setOrderStatus(id: number, status: "confirmado" | "cancela
   const o = await getOrder(id);
   if (!o) return null;
   if (status === "confirmado") {
-    const paid = Math.max(0, o.total_cents - o.credit_cents);
+    const paid = Math.max(0, finiteInt(o.total_cents, 0) - finiteInt(o.credit_cents, 0));
     await db`UPDATE orders SET status = 'confirmado', paid_cents = ${paid}, balance_due_cents = 0 WHERE id = ${id}`;
   } else if (status === "cancelado") {
     await db`UPDATE orders SET status = 'cancelado', balance_due_cents = 0 WHERE id = ${id}`;
@@ -238,18 +282,21 @@ export async function setOrderStatus(id: number, status: "confirmado" | "cancela
 }
 
 export async function confirmDifference(id: number): Promise<Order | null> {
+  const safeId = validId(id);
+  if (safeId === null) return null;
+  id = safeId;
   await ensureSeeded();
   if (!useNeon()) {
     const o = mem.orders.find((x) => x.id === id);
     if (!o) return null;
-    o.paid_cents = o.total_cents;
+    o.paid_cents = finiteInt(o.total_cents, 0);
     o.balance_due_cents = 0; o.credit_cents = 0; o.status = "confirmado";
     return o;
   }
   const db = sql();
   const o = await getOrder(id);
   if (!o) return null;
-  await db`UPDATE orders SET paid_cents = ${o.total_cents}, balance_due_cents = 0, credit_cents = 0, status = 'confirmado' WHERE id = ${id}`;
+  await db`UPDATE orders SET paid_cents = ${finiteInt(o.total_cents, 0)}, balance_due_cents = 0, credit_cents = 0, status = 'confirmado' WHERE id = ${id}`;
   return getOrder(id);
 }
 
@@ -268,6 +315,9 @@ export async function getAdminData() {
 }
 
 export async function getSupplier(roundId: number) {
+  const safeRoundId = validId(roundId);
+  if (safeRoundId === null) return { aggregated: [], perPerson: [], totalPacks: 0, totalCents: 0, text: "" };
+  roundId = safeRoundId;
   await ensureSeeded();
   const orders = !useNeon()
     ? mem.orders.filter((o) => o.round_id === roundId && o.status === "confirmado")
@@ -281,9 +331,9 @@ export async function getSupplier(roundId: number) {
   const byCoffee = new Map<string, { coffee: string; variant: string; qty: number }>();
   let totalPacks = 0; let totalCents = 0;
   for (const o of orders) {
-    totalCents += o.total_cents;
+    totalCents += finiteInt(o.total_cents, 0);
     for (const it of o.items) {
-      totalPacks += it.qty;
+      totalPacks += finiteInt(it.qty, 0);
       const key = `${it.coffee_name || "?"}|${it.variant}`;
       const cur = byCoffee.get(key) || { coffee: it.coffee_name || "?", variant: it.variant, qty: 0 };
       cur.qty += it.qty; byCoffee.set(key, cur);
@@ -302,14 +352,16 @@ export async function getSupplier(roundId: number) {
 
 // ---------- admin: cafés e rodadas ----------
 export async function toggleRoundCoffee(roundId: number, coffeeId: number, active: boolean) {
+  const rid = requireId(roundId, "Rodada inválida.");
+  const cid = requireId(coffeeId, "Café inválido.");
   await ensureSeeded();
   if (!useNeon()) {
-    const rc = mem.roundCoffees.find((r) => r.round_id === roundId && r.coffee_id === coffeeId);
-    if (rc) rc.active = active; else mem.roundCoffees.push({ round_id: roundId, coffee_id: coffeeId, active });
+    const rc = mem.roundCoffees.find((r) => r.round_id === rid && r.coffee_id === cid);
+    if (rc) rc.active = active; else mem.roundCoffees.push({ round_id: rid, coffee_id: cid, active });
     return;
   }
   const db = sql();
-  await db`INSERT INTO round_coffees (round_id, coffee_id, active) VALUES (${roundId}, ${coffeeId}, ${active}) ON CONFLICT (round_id, coffee_id) DO UPDATE SET active = ${active}`;
+  await db`INSERT INTO round_coffees (round_id, coffee_id, active) VALUES (${rid}, ${cid}, ${active}) ON CONFLICT (round_id, coffee_id) DO UPDATE SET active = ${active}`;
 }
 
 export async function addCoffee(data: { name: string; region?: string; variety?: string; notes?: string; sweetness?: string; acidity?: string; body?: string }): Promise<Coffee> {
@@ -323,7 +375,8 @@ export async function addCoffee(data: { name: string; region?: string; variety?:
   }
   const db = sql();
   const max = await db`SELECT COALESCE(MAX(sort_order), -1)::int AS m FROM coffees`;
-  const rows = await db`INSERT INTO coffees (name, region, variety, notes, sweetness, acidity, body, active_catalog, sort_order) VALUES (${data.name}, ${data.region || ""}, ${data.variety || ""}, ${data.notes || ""}, ${data.sweetness || ""}, ${data.acidity || ""}, ${data.body || ""}, TRUE, ${(max[0].m as number) + 1}) RETURNING *`;
+  const nextSort = finiteInt(max[0]?.m, -1) + 1;
+  const rows = await db`INSERT INTO coffees (name, region, variety, notes, sweetness, acidity, body, active_catalog, sort_order) VALUES (${data.name}, ${data.region || ""}, ${data.variety || ""}, ${data.notes || ""}, ${data.sweetness || ""}, ${data.acidity || ""}, ${data.body || ""}, TRUE, ${nextSort}) RETURNING *`;
   const c = rows[0] as unknown as Coffee;
   const open = await getOpenRound();
   if (open) await db`INSERT INTO round_coffees (round_id, coffee_id, active) VALUES (${open.id}, ${c.id}, TRUE) ON CONFLICT DO NOTHING`;
@@ -331,6 +384,7 @@ export async function addCoffee(data: { name: string; region?: string; variety?:
 }
 
 export async function updateCoffee(id: number, data: Partial<Coffee>) {
+  id = requireId(id, "Café inválido.");
   await ensureSeeded();
   if (!useNeon()) {
     const c = mem.coffees.find((x) => x.id === id);
@@ -345,6 +399,7 @@ export async function updateCoffee(id: number, data: Partial<Coffee>) {
 }
 
 export async function setCoffeeCatalog(id: number, active: boolean) {
+  id = requireId(id, "Café inválido.");
   await ensureSeeded();
   if (!useNeon()) { const c = mem.coffees.find((x) => x.id === id); if (c) c.active_catalog = active; return; }
   const db = sql();
@@ -352,6 +407,7 @@ export async function setCoffeeCatalog(id: number, active: boolean) {
 }
 
 export async function updateRound(id: number, label: string, deadline: string | null) {
+  id = requireId(id, "Rodada inválida.");
   await ensureSeeded();
   if (!useNeon()) { const r = mem.rounds.find((x) => x.id === id); if (r) { r.label = label; r.deadline = deadline || null; } return r || null; }
   const db = sql();
@@ -360,6 +416,7 @@ export async function updateRound(id: number, label: string, deadline: string | 
 }
 
 export async function setRoundStatus(id: number, status: "open" | "closed") {
+  id = requireId(id, "Rodada inválida.");
   await ensureSeeded();
   if (!useNeon()) { const r = mem.rounds.find((x) => x.id === id); if (r) r.status = status; return r || null; }
   const db = sql();
@@ -387,15 +444,23 @@ export async function createRound(label: string, deadline: string | null): Promi
 
 export async function updateSettings(data: Partial<Settings>) {
   await ensureSeeded();
-  if (!useNeon()) { Object.assign(mem.settings, data); return mem.settings; }
-  const db = sql();
   const cur = await getSettings();
-  const next = { ...cur, ...data };
+  // Ignora valores não finitos (NaN, nulo, texto): mantém o valor atual
+  // em vez de gravar NaN no banco — era isso que quebrava os pedidos.
+  const next: Settings = {
+    pix_key: typeof data.pix_key === "string" && data.pix_key.trim() ? data.pix_key.trim() : cur.pix_key,
+    pack_price_cents: data.pack_price_cents === undefined ? cur.pack_price_cents : finiteInt(data.pack_price_cents, cur.pack_price_cents),
+    fee_cents: data.fee_cents === undefined ? cur.fee_cents : finiteInt(data.fee_cents, cur.fee_cents),
+    list_price_cents: data.list_price_cents === undefined ? cur.list_price_cents : finiteInt(data.list_price_cents, cur.list_price_cents),
+  };
+  if (!useNeon()) { mem.settings = next; return mem.settings; }
+  const db = sql();
   await db`UPDATE settings SET pix_key = ${next.pix_key}, pack_price_cents = ${next.pack_price_cents}, fee_cents = ${next.fee_cents}, list_price_cents = ${next.list_price_cents} WHERE id = 1`;
   return next;
 }
 
 export async function saveReceipt(orderId: number, kind: string, filename: string, mime: string, blobUrl: string | null, dataBase64: string | null) {
+  orderId = requireId(orderId, "Pedido inválido.");
   await ensureSeeded();
   if (!useNeon()) {
     mem.receipts.push({ order_id: orderId, kind, filename, mime, blob_url: blobUrl, data_base64: dataBase64 });
@@ -409,6 +474,9 @@ export async function saveReceipt(orderId: number, kind: string, filename: strin
 }
 
 export async function getReceipt(orderId: number) {
+  const safeId = validId(orderId);
+  if (safeId === null) return null;
+  orderId = safeId;
   await ensureSeeded();
   if (!useNeon()) return mem.receipts.filter((r) => r.order_id === orderId).slice(-1)[0] || null;
   const db = sql();
