@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { isAdmin } from "@/lib/auth";
 import {
-  addCoffee, confirmDifference, createRound, getReceipt, setCoffeeCatalog,
+  addCoffee, clearAllOrders, confirmDifference, createRound, getReceipt, setCoffeeCatalog,
   setOrderStatus, setRoundStatus, toggleRoundCoffee, updateCoffee,
   updateRound, updateSettings,
 } from "@/lib/store";
@@ -42,6 +42,10 @@ export async function POST(req: Request) {
     else if (a === "update-round") { roundId = validId(body.roundId); if (roundId === null) return badId(); await updateRound(roundId, String(body.label || ""), body.deadline || null); }
     else if (a === "set-round-status") { roundId = validId(body.roundId); if (roundId === null) return badId(); await setRoundStatus(roundId, body.status === "closed" ? "closed" : "open"); }
     else if (a === "create-round") await createRound(String(body.label || "Nova rodada"), body.deadline || null);
+    else if (a === "clear-orders") {
+      const deleted = await clearAllOrders();
+      return NextResponse.json({ ok: true, deleted });
+    }
     else if (a === "update-settings") await updateSettings(body.settings || {});
     else if (a === "receipt") {
       orderId = validId(body.orderId); if (orderId === null) return badId();

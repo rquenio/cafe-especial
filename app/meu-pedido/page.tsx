@@ -15,6 +15,8 @@ export default function MeuPedido() {
   const [editing, setEditing] = useState<Order | null>(null);
   const [qty, setQty] = useState<Record<string, number>>({});
   const [msg, setMsg] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [saving, setSaving] = useState(false);
   type ReceiptState = { file: File | null; uploading: boolean; sent: boolean; error: string; inputKey: number };
   const [receipts, setReceipts] = useState<Record<number, ReceiptState>>({});
   const receiptState = (orderId: number): ReceiptState => receipts[orderId] || { file: null, uploading: false, sent: false, error: "", inputKey: 0 };
@@ -25,11 +27,19 @@ export default function MeuPedido() {
   useEffect(() => { fetch("/api/shop").then((r) => r.json()).then(setShop).catch(() => {}); }, []);
 
   async function search() {
+    if (searching) return;
+    setSearching(true);
     setErr(""); setMsg("");
-    const res = await fetch(`/api/orders?whatsapp=${encodeURIComponent(whatsapp)}`);
-    const data = await res.json();
-    setOrders(data.orders || []);
-    if (!data.orders?.length) setErr("Não achei nenhum pedido com esse WhatsApp. Confira o número.");
+    try {
+      const res = await fetch(`/api/orders?whatsapp=${encodeURIComponent(whatsapp)}`);
+      const data = await res.json();
+      setOrders(data.orders || []);
+      if (!data.orders?.length) setErr("Não achei nenhum pedido com esse WhatsApp. Confira o número.");
+    } catch {
+      setErr("Não consegui buscar. Tente de novo.");
+    } finally {
+      setSearching(false);
+    }
   }
 
   function startEdit(o: Order) {
@@ -43,13 +53,20 @@ export default function MeuPedido() {
   const diff = editing ? newTotal - editing.paid_cents : 0;
 
   async function saveEdit() {
-    if (!editing) return;
-    const items = Object.entries(qty).filter(([, q]) => q > 0).map(([k, q]) => { const [coffee_id, variant] = k.split("-"); return { coffee_id: Number(coffee_id), variant, qty: q }; });
-    const res = await fetch(`/api/orders/${editing.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items }) });
-    const data = await res.json();
-    if (!res.ok) { setErr(data.error || "Não consegui salvar a edição."); return; }
-    setEditing(null); setMsg("Pedido editado! " + (data.order.balance_due_cents > 0 ? `Falta pagar ${brl(data.order.balance_due_cents)} (só o café a mais — sem novo frete).` : data.order.credit_cents > 0 ? `Sobrou ${brl(data.order.credit_cents)} para devolver/acertar com o organizador.` : "Total sem mudança."));
-    search();
+    if (!editing || saving) return;
+    setSaving(true);
+    try {
+      const items = Object.entries(qty).filter(([, q]) => q > 0).map(([k, q]) => { const [coffee_id, variant] = k.split("-"); return { coffee_id: Number(coffee_id), variant, qty: q }; });
+      const res = await fetch(`/api/orders/${editing.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items }) });
+      const data = await res.json();
+      if (!res.ok) { setErr(data.error || "Não consegui salvar a edição."); return; }
+      setEditing(null); setMsg("Pedido editado! " + (data.order.balance_due_cents > 0 ? `Falta pagar ${brl(data.order.balance_due_cents)} (só o café a mais — sem novo frete).` : data.order.credit_cents > 0 ? `Sobrou ${brl(data.order.credit_cents)} para devolver/acertar com o organizador.` : "Total sem mudança."));
+      search();
+    } catch {
+      setErr("Não consegui salvar a edição. Tente de novo.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function uploadReceipt(orderId: number, kind: string) {
@@ -79,7 +96,7 @@ export default function MeuPedido() {
       <div className="card">
         <label>Seu WhatsApp</label>
         <input value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} placeholder="(21) 99999-9999" />
-        <button onClick={search}>Buscar meus pedidos</button>
+        <button onClick={search} disabled={searching}>{searching ? "Buscando..." : "Buscar meus pedidos"}</button>
         {err && <p style={{ color: "#b91c1c", fontWeight: 700 }}>{err}</p>}
         {msg && <p><b>{msg}</b></p>}
       </div>
@@ -130,8 +147,8 @@ export default function MeuPedido() {
             </div>
           ))}
           <p className="big">Novo total: <b>{brl(newTotal)}</b> <span className="muted">({breakdown(newTotal, shop.settings.fee_cents)})</span> • Já pago: {brl(editing.paid_cents)} • {diff > 0 ? `Falta pagar (só café): ${brl(diff)}` : diff < 0 ? `A devolver: ${brl(-diff)}` : "Sem diferença"}</p>
-          <button onClick={saveEdit} disabled={packs === 0}>Salvar edição</button>{" "}
-          <button className="secondary" onClick={() => setEditing(null)}>Cancelar edição</button>
+          <button onClick={saveEdit} disabled={packs === 0 || saving}>{saving ? "Salvando..." : "Salvar edição"}</button>{" "}
+          <button className="secondary" disabled={saving} onClick={() => setEditing(null)}>Cancelar edição</button>
         </div>
       )}
     </div>

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 type Coffee = { id: number; name: string; region: string; variety: string; notes: string; sweetness: string; acidity: string; body: string; active_catalog: boolean; active?: boolean };
 type Order = { id: number; name: string; whatsapp: string; status: string; total_cents: number; paid_cents: number; balance_due_cents: number; credit_cents: number; receipt_sent: boolean; comment: string; items: { coffee_id: number; coffee_name?: string; variant: string; qty: number }[] };
@@ -29,7 +29,17 @@ export default function Painel() {
   const [roundDeadline, setRoundDeadline] = useState("");
   const [newRoundLabel, setNewRoundLabel] = useState("");
   const [newRoundDeadline, setNewRoundDeadline] = useState("");
-  const [selectedRoundId, setSelectedRoundId] = useState<number | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const [loggingIn, setLoggingIn] = useState(false);
+  // Feedback imediato de clique: enquanto uma ação está no servidor, o
+  // botão fica desabilitado e mostra o que está acontecendo ("Salvando...",
+  // "Confirmando..." etc.), para não parecer que o clique não pegou.
+  // O ref bloqueia duplo clique no mesmo instante (antes do React
+  // redesenhar o botão desabilitado).
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [busyLabel, setBusyLabel] = useState("");
+  const busyRef = useRef<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   type ReceiptView = { url: string; filename: string; mime: string };
   const [receipts, setReceipts] = useState<Record<number, ReceiptView>>({});
   const [receiptLoading, setReceiptLoading] = useState<Record<number, boolean>>({});
@@ -50,13 +60,11 @@ export default function Painel() {
     }
   }
 
-  async function load(roundId?: number | null) {
-    const id = roundId !== undefined ? roundId : selectedRoundId;
-    const res = await fetch(`/api/admin/data${id ? `?roundId=${id}` : ""}`);
+  async function load() {
+    const res = await fetch("/api/admin/data");
     if (!res.ok) { setLogged(false); return; }
     const d = await res.json();
     setData(d); setLogged(true);
-    setSelectedRoundId(d.viewRoundId ?? d.round?.id ?? d.rounds[0]?.id ?? null);
     const display = d.round ?? d.rounds[0];
     setRoundLabel(display?.label || ""); setRoundDeadline(display?.deadline || "");
   }
@@ -64,26 +72,68 @@ export default function Painel() {
 
   async function login(e: React.FormEvent) {
     e.preventDefault();
-    const res = await fetch("/api/admin/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: pw }) });
-    if (!res.ok) { setErr("Senha incorreta. Tente de novo."); return; }
-    setErr(""); load();
+    if (loggingIn) return;
+    setLoggingIn(true);
+    setErr("");
+    try {
+      const res = await fetch("/api/admin/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: pw }) });
+      if (!res.ok) { setErr("Senha incorreta. Tente de novo."); return; }
+      load();
+    } catch {
+      setErr("Não consegui entrar. Tente de novo.");
+    } finally {
+      setLoggingIn(false);
+    }
   }
 
-  async function act(body: Record<string, unknown>) {
+  function copyText(text: string, key: string) {
+    navigator.clipboard?.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey((k) => (k === key ? null : k)), 1500);
+  }
+
+  async function act(body: Record<string, unknown>, key?: string, progressLabel?: string) {
     // Trava de segurança: ações que precisam de rodada nunca mandam
     // roundId vazio — Number(undefined) vira NaN e o banco rejeita.
     if (["update-round", "set-round-status", "toggle-coffee"].includes(String(body.action)) && (body.roundId === undefined || body.roundId === null)) {
       setMsg("Não há rodada aberta. Crie uma nova rodada na aba “Rodada e preços”.");
       return;
     }
-    const res = await fetch("/api/admin/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) setMsg(d.error || "Não consegui fazer isso.");
-    else setMsg("Pronto! ✅");
-    // Criar nova rodada zera a seleção: o painel volta a mostrar a
-    // rodada nova (0 pedidos), não a rodada anterior.
-    if (res.ok && body.action === "create-round") { setSelectedRoundId(null); load(null); }
-    else load();
+    // Sem duplo envio: se outra ação já está em andamento, ignora.
+    if (key) {
+      if (busyRef.current) return;
+      busyRef.current = key;
+      setBusyKey(key);
+      setBusyLabel(progressLabel || "Carregando...");
+    }
+    try {
+      const res = await fetch("/api/admin/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) setMsg(d.error || "Não consegui fazer isso.");
+      else setMsg("Pronto! ✅");
+    } catch {
+      setMsg("Não consegui fazer isso. Tente de novo.");
+    } finally {
+      if (key) { busyRef.current = null; setBusyKey(null); setBusyLabel(""); }
+      load();
+    }
+  }
+
+  async function clearOrders() {
+    if (!confirm("Tem certeza? Isso apaga TODOS os pedidos antigos e não pode ser desfeito.")) return;
+    setClearing(true);
+    setMsg("Limpando...");
+    try {
+      const res = await fetch("/api/admin/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "clear-orders" }) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) setMsg(d.error || "Não consegui limpar os pedidos.");
+      else setMsg("Pronto! Todos os pedidos foram apagados. Começando do zero.");
+    } catch {
+      setMsg("Não consegui limpar os pedidos. Tente de novo.");
+    } finally {
+      setClearing(false);
+      load();
+    }
   }
 
   if (!logged) {
@@ -94,7 +144,7 @@ export default function Painel() {
         <form onSubmit={login} className="card">
           <label>Senha do organizador</label>
           <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Digite a senha" />
-          <button>Entrar no painel</button>
+          <button disabled={loggingIn}>{loggingIn ? "Entrando..." : "Entrar no painel"}</button>
           {err && <p style={{ color: "#b91c1c", fontWeight: 700 }}>{err}</p>}
         </form>
       </div>
@@ -106,7 +156,18 @@ export default function Painel() {
   // a aberta, se houver; senão a mais recente (mesmo encerrada), para
   // o prazo não sumir quando a rodada fecha.
   const displayRound = data.round ?? data.rounds[0] ?? null;
-  const fmtDate = (d: string | null) => d ? new Date(d + "T12:00:00").toLocaleDateString("pt-BR") : null;
+  // Data defensiva: extrai YYYY-MM-DD primeiro e só então formata.
+  // Se não for uma data válida, devolve null e a tela mostra
+  // "Sem prazo definido" — o texto "Invalid Date" nunca aparece.
+  const fmtDate = (d: string | null | undefined): string | null => {
+    if (!d) return null;
+    const m = String(d).match(/(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return null;
+    const dt = new Date(`${m[1]}-${m[2]}-${m[3]}T12:00:00`);
+    if (Number.isNaN(dt.getTime())) return null;
+    if (dt.getFullYear() !== Number(m[1]) || dt.getMonth() + 1 !== Number(m[2]) || dt.getDate() !== Number(m[3])) return null;
+    return dt.toLocaleDateString("pt-BR");
+  };
   const unpaid = data.orders.filter((o) => o.status === "aguardando" || o.balance_due_cents > 0);
   const confirmed = data.orders.filter((o) => o.status === "confirmado");
 
@@ -126,19 +187,13 @@ export default function Painel() {
       {tab === "pedidos" && (
         <div>
           <div className="card">
-            <label>Ver pedidos da rodada</label>
-            <select value={data.viewRoundId ?? ""} onChange={(e) => { const id = Number(e.target.value); setSelectedRoundId(id); load(id); }}>
-              {data.rounds.map((r) => (
-                <option key={r.id} value={r.id}>{r.label}{r.status === "open" ? " — aberta" : " — encerrada"}{r.deadline ? ` • prazo ${fmtDate(r.deadline)}` : ""}</option>
-              ))}
-            </select>
-            <p className="muted">Mostrando só os pedidos desta rodada ({data.orders.length}). Pedidos de rodadas anteriores ficam guardados no histórico — escolha outra rodada acima para ver. A lista do fornecedor e o lembrete abaixo também são só desta rodada.</p>
+            <p className="muted">Mostrando só os pedidos desta rodada ({data.orders.length}). Pedidos de rodadas anteriores não aparecem aqui.</p>
           </div>
           <div className="card">
             <h2>Lembrete para o grupo</h2>
             <p>{unpaid.length ? `Falta pagar: ${unpaid.map((o) => o.name).join(", ")}` : "Todo mundo já pagou! 🎉"}</p>
             <pre>{data.reminder}</pre>
-            <button className="secondary" onClick={() => navigator.clipboard?.writeText(data.reminder)}>Copiar lembrete</button>
+            <button className="secondary" onClick={() => copyText(data.reminder, "lembrete")}>{copiedKey === "lembrete" ? "Copiado!" : "Copiar lembrete"}</button>
           </div>
           {data.orders.map((o) => (
             <div className="card" key={o.id}>
@@ -165,9 +220,9 @@ export default function Painel() {
                   )}
                 </div>
               )}
-              {o.status === "aguardando" && <button onClick={() => act({ action: "confirm-order", orderId: o.id })}>Confirmar pagamento</button>}{" "}
-              {o.balance_due_cents > 0 && o.status === "confirmado" && <button onClick={() => act({ action: "confirm-difference", orderId: o.id })}>Confirmar diferença</button>}{" "}
-              {o.status !== "cancelado" && <button className="danger" onClick={() => { if (confirm("Cancelar este pedido?")) act({ action: "cancel-order", orderId: o.id }); }}>Cancelar</button>}
+              {o.status === "aguardando" && <button disabled={busyKey === `confirm-${o.id}`} onClick={() => act({ action: "confirm-order", orderId: o.id }, `confirm-${o.id}`, "Confirmando...")}>{busyKey === `confirm-${o.id}` ? busyLabel : "Confirmar pagamento"}</button>}{" "}
+              {o.balance_due_cents > 0 && o.status === "confirmado" && <button disabled={busyKey === `confirm-diff-${o.id}`} onClick={() => act({ action: "confirm-difference", orderId: o.id }, `confirm-diff-${o.id}`, "Confirmando...")}>{busyKey === `confirm-diff-${o.id}` ? busyLabel : "Confirmar diferença"}</button>}{" "}
+              {o.status !== "cancelado" && <button className="danger" disabled={busyKey === `cancel-${o.id}`} onClick={() => { if (confirm("Cancelar este pedido?")) act({ action: "cancel-order", orderId: o.id }, `cancel-${o.id}`, "Cancelando..."); }}>{busyKey === `cancel-${o.id}` ? busyLabel : "Cancelar"}</button>}
             </div>
           ))}
           {data.orders.length === 0 && <p>Nenhum pedido ainda nesta rodada.</p>}
@@ -181,13 +236,13 @@ export default function Painel() {
             <div className="card" key={c.id}>
               <h2 style={{ marginTop: 0 }}>{c.name} {c.active ? "🟢 na rodada" : "⚪ fora desta rodada"}</h2>
               <p>{c.region} • {c.variety} • {c.notes}</p>
-              <button disabled={!data.round} onClick={() => act({ action: "toggle-coffee", roundId: data.round?.id, coffeeId: c.id, active: !c.active })}>{c.active ? "Desligar nesta rodada" : "Ligar nesta rodada"}</button>
+              <button disabled={!data.round || busyKey === `toggle-${c.id}`} onClick={() => act({ action: "toggle-coffee", roundId: data.round?.id, coffeeId: c.id, active: !c.active }, `toggle-${c.id}`, "Salvando...")}>{busyKey === `toggle-${c.id}` ? busyLabel : (c.active ? "Desligar nesta rodada" : "Ligar nesta rodada")}</button>
               {!data.round && <p className="muted">Sem rodada aberta, não dá para ligar/desligar cafés. Crie uma nova rodada na aba “Rodada e preços”.</p>}
               <div style={{ marginTop: 12 }}>
                 <label>Doçura (opcional)</label><input defaultValue={c.sweetness} id={`sw-${c.id}`} />
                 <label>Acidez (opcional)</label><input defaultValue={c.acidity} id={`ac-${c.id}`} />
                 <label>Corpo (opcional)</label><input defaultValue={c.body} id={`bo-${c.id}`} />
-                <button className="secondary" onClick={() => { const el = (id: string) => (document.getElementById(id) as HTMLInputElement)?.value || ""; act({ action: "update-coffee", coffeeId: c.id, coffee: { name: c.name, region: c.region, variety: c.variety, notes: c.notes, sweetness: el(`sw-${c.id}`), acidity: el(`ac-${c.id}`), body: el(`bo-${c.id}`) } }); }}>Salvar doçura/acidez/corpo</button>
+                <button className="secondary" disabled={busyKey === `save-coffee-${c.id}`} onClick={() => { const el = (id: string) => (document.getElementById(id) as HTMLInputElement)?.value || ""; act({ action: "update-coffee", coffeeId: c.id, coffee: { name: c.name, region: c.region, variety: c.variety, notes: c.notes, sweetness: el(`sw-${c.id}`), acidity: el(`ac-${c.id}`), body: el(`bo-${c.id}`) } }, `save-coffee-${c.id}`, "Salvando..."); }}>{busyKey === `save-coffee-${c.id}` ? busyLabel : "Salvar doçura/acidez/corpo"}</button>
               </div>
             </div>
           ))}
@@ -197,7 +252,7 @@ export default function Painel() {
             <label>Região</label><input value={newCoffee.region} onChange={(e) => setNewCoffee({ ...newCoffee, region: e.target.value })} placeholder="Ex.: SUL/MG" />
             <label>Variedade</label><input value={newCoffee.variety} onChange={(e) => setNewCoffee({ ...newCoffee, variety: e.target.value })} placeholder="Ex.: Bourbon Amarelo" />
             <label>Notas de sabor</label><input value={newCoffee.notes} onChange={(e) => setNewCoffee({ ...newCoffee, notes: e.target.value })} placeholder="Ex.: chocolate / nozes" />
-            <button onClick={() => { if (!newCoffee.name.trim()) { setMsg("Escreva o nome do café."); return; } act({ action: "add-coffee", coffee: newCoffee }); setNewCoffee({ name: "", region: "", variety: "", notes: "" }); }}>Adicionar café</button>
+            <button disabled={busyKey === "add-coffee"} onClick={() => { if (!newCoffee.name.trim()) { setMsg("Escreva o nome do café."); return; } act({ action: "add-coffee", coffee: newCoffee }, "add-coffee", "Adicionando..."); setNewCoffee({ name: "", region: "", variety: "", notes: "" }); }}>{busyKey === "add-coffee" ? busyLabel : "Adicionar café"}</button>
           </div>
         </div>
       )}
@@ -213,11 +268,11 @@ export default function Painel() {
                 <p>Prazo atual: <b>{displayRound.deadline ? fmtDate(displayRound.deadline) : "Sem prazo definido"}</b> • {displayRound.status === "open" ? "🟢 Recebendo pedidos agora" : "🔴 Pedidos encerrados"}</p>
                 <label>Nome da rodada</label><input value={roundLabel} onChange={(e) => setRoundLabel(e.target.value)} placeholder="Ex.: Dezembro 2026" />
                 <label>Prazo (data final para pedir)</label><input type="date" value={roundDeadline} onChange={(e) => setRoundDeadline(e.target.value)} />
-                <button onClick={() => act({ action: "update-round", roundId: displayRound.id, label: roundLabel, deadline: roundDeadline || null })}>Salvar nome e prazo</button>
+                <button disabled={busyKey === "update-round"} onClick={() => act({ action: "update-round", roundId: displayRound.id, label: roundLabel, deadline: roundDeadline || null }, "update-round", "Salvando...")}>{busyKey === "update-round" ? busyLabel : "Salvar nome e prazo"}</button>
                 <p style={{ marginTop: 16 }}>
                   {displayRound.status === "open"
-                    ? <button className="danger" onClick={() => act({ action: "set-round-status", roundId: displayRound.id, status: "closed" })}>Encerrar pedidos</button>
-                    : <button onClick={() => act({ action: "set-round-status", roundId: displayRound.id, status: "open" })}>Reabrir pedidos</button>}
+                    ? <button className="danger" disabled={busyKey === "round-status"} onClick={() => act({ action: "set-round-status", roundId: displayRound.id, status: "closed" }, "round-status", "Encerrando...")}>{busyKey === "round-status" ? busyLabel : "Encerrar pedidos"}</button>
+                    : <button disabled={busyKey === "round-status"} onClick={() => act({ action: "set-round-status", roundId: displayRound.id, status: "open" }, "round-status", "Reabrindo...")}>{busyKey === "round-status" ? busyLabel : "Reabrir pedidos"}</button>}
                 </p>
                 <p className="muted">Ao encerrar, a loja mostra “Pedidos encerrados” e bloqueia novos pedidos, mas os pedidos e a lista do fornecedor continuam visíveis aqui.</p>
               </>
@@ -228,8 +283,13 @@ export default function Painel() {
             <p className="muted">Abrir rodada do mês seguinte</p>
             <label>Nome da nova rodada</label><input value={newRoundLabel} onChange={(e) => setNewRoundLabel(e.target.value)} placeholder="Ex.: Janeiro 2027" />
             <label>Prazo</label><input type="date" value={newRoundDeadline} onChange={(e) => setNewRoundDeadline(e.target.value)} />
-            <button onClick={() => act({ action: "create-round", label: newRoundLabel || "Nova rodada", deadline: newRoundDeadline || null })}>Criar nova rodada</button>
+            <button disabled={busyKey === "create-round"} onClick={() => act({ action: "create-round", label: newRoundLabel || "Nova rodada", deadline: newRoundDeadline || null }, "create-round", "Criando...")}>{busyKey === "create-round" ? busyLabel : "Criar nova rodada"}</button>
             <p className="muted">Cria uma nova rodada vazia (0 pedidos). Os pedidos da rodada anterior ficam guardados no histórico e NÃO entram na nova rodada nem na nova lista do fornecedor. Criar uma nova rodada encerra a atual e já liga todos os cafés do catálogo na nova.</p>
+          </div>
+          <div className="card">
+            <h2>Limpar todos os pedidos antigos</h2>
+            <p>Apaga TODOS os pedidos de TODAS as rodadas (inclusive cancelados) e começa do zero. Os cafés, os preços e a rodada atual continuam. Isso não pode ser desfeito.</p>
+            <button className="danger" disabled={clearing} onClick={clearOrders}>{clearing ? "Limpando..." : "Limpar todos os pedidos antigos"}</button>
           </div>
           <div className="card">
             <h2>Preços</h2>
@@ -247,7 +307,7 @@ export default function Painel() {
           <p><b>Total: {data.supplier.totalPacks} pacotes ({(data.supplier.totalPacks / 2).toLocaleString("pt-BR")} kg)</b></p>
           {confirmed.length > 0 && <p><b>Valores: {brl(data.supplier.totalCents - confirmed.length * data.settings.fee_cents)} de café + {brl(confirmed.length * data.settings.fee_cents)} de frete = {brl(data.supplier.totalCents)}</b> <span className="muted">(frete de {brl(data.settings.fee_cents)} uma vez só por pedido)</span></p>}
           <pre>{data.supplier.text}</pre>
-          <button className="secondary" onClick={() => navigator.clipboard?.writeText(data.supplier.text)}>Copiar lista</button>
+          <button className="secondary" onClick={() => copyText(data.supplier.text, "lista")}>{copiedKey === "lista" ? "Copiado!" : "Copiar lista"}</button>
           <h2>Por pessoa</h2>
           {confirmed.map((o) => <p key={o.id}><b>{o.name}:</b> {o.items.map((i) => `${i.qty}x ${i.coffee_name} (${i.variant === "moido" ? "moído" : "grãos"})`).join(", ")} — {brl(o.total_cents)} ({breakdown(o.total_cents, data.settings.fee_cents)})</p>)}
         </div>

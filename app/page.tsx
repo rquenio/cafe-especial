@@ -6,6 +6,17 @@ type Coffee = { id: number; name: string; region: string; variety: string; notes
 type Shop = { settings: { pix_key: string; pack_price_cents: number; fee_cents: number; list_price_cents: number }; round: { id: number; label: string; deadline: string | null; status: string } | null; coffees: Coffee[]; preview?: boolean };
 
 const brl = (c: number) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+// Data defensiva: só formata se for YYYY-MM-DD válido; senão devolve
+// null e a linha do prazo nem aparece — "Invalid Date" nunca é exibido.
+const fmtDate = (d: string | null | undefined): string | null => {
+  if (!d) return null;
+  const m = String(d).match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  const dt = new Date(`${m[1]}-${m[2]}-${m[3]}T12:00:00`);
+  if (Number.isNaN(dt.getTime())) return null;
+  if (dt.getFullYear() !== Number(m[1]) || dt.getMonth() + 1 !== Number(m[2]) || dt.getDate() !== Number(m[3])) return null;
+  return dt.toLocaleDateString("pt-BR");
+};
 // Detalhamento do total: subtotal do café + frete (uma vez só por pedido) = total.
 const breakdown = (total: number, fee: number) => total > 0 ? `${brl(total - fee)} + ${brl(fee)} de frete = ${brl(total)}` : "";
 
@@ -25,6 +36,13 @@ function ShopInner() {
   const [receiptSent, setReceiptSent] = useState(false);
   const [receiptError, setReceiptError] = useState("");
   const [receiptInputKey, setReceiptInputKey] = useState(0);
+  const [pixCopied, setPixCopied] = useState(false);
+
+  function copyPix() {
+    navigator.clipboard?.writeText(shop?.settings.pix_key || "");
+    setPixCopied(true);
+    setTimeout(() => setPixCopied(false), 1500);
+  }
 
   useEffect(() => {
     fetch(`/api/shop${preview ? "?preview=1" : ""}`).then((r) => r.json()).then(setShop).catch(() => setErr("Não consegui carregar a loja. Tente recarregar a página."));
@@ -94,7 +112,7 @@ function ShopInner() {
           <p>Chave Pix: <b>{shop.settings.pix_key}</b> (PicPay)</p>
           <div className="pixbox">
             <b>Copia e cola do Pix:</b><br />{shop.settings.pix_key}
-            <br /><button className="secondary" type="button" onClick={() => navigator.clipboard?.writeText(shop.settings.pix_key)}>Copiar chave Pix</button>
+            <br /><button className="secondary" type="button" onClick={copyPix}>{pixCopied ? "Copiado!" : "Copiar chave Pix"}</button>
           </div>
           {!preview && done.id > 0 && (
             <div style={{ marginTop: 16 }}>
@@ -134,7 +152,7 @@ function ShopInner() {
       <p>Preço: <b>{brl(shop.settings.pack_price_cents)}</b> por pacote de 500g (preço de referência: {brl(shop.settings.list_price_cents)}).<br />
       💡 <b>Quanto mais café a turma pedir junta, mais barato sai pra todo mundo.</b><br />
       Frete de R$ 4,00 por pedido, uma vez só, para ir buscar os cafés. Os cafés são entregues em mãos, no trabalho.</p>
-      {shop.round?.deadline && <p><b>Prazo desta rodada: {new Date(shop.round.deadline + "T12:00:00").toLocaleDateString("pt-BR")}</b> — depois disso não dá mais para pedir.</p>}
+      {shop.round?.deadline && fmtDate(shop.round.deadline) && <p><b>Prazo desta rodada: {fmtDate(shop.round.deadline)}</b> — depois disso não dá mais para pedir.</p>}
       {closed ? (
         <div className="card"><h2>Pedidos encerrados</h2><p>Esta rodada já foi encerrada. Aguarde a próxima rodada do mês que vem. 🙂</p></div>
       ) : (
