@@ -62,7 +62,6 @@ export default function Painel() {
           <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Digite a senha" />
           <button>Entrar no painel</button>
           {err && <p style={{ color: "#b91c1c", fontWeight: 700 }}>{err}</p>}
-          <p className="muted">A senha é a ADMIN_PASSWORD configurada no Vercel. Se ninguém trocou, a padrão é <b>cafe123</b> — troque assim que puder.</p>
         </form>
       </div>
     );
