@@ -1,11 +1,15 @@
 import { NextResponse } from "next/server";
-import { dbDiagnostics, dbProbe, getShop } from "@/lib/store";
+import { dbDiagnostics, dbProbe, ensureSeeded, getShop } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   try {
     const preview = new URL(req.url).searchParams.get("preview") === "1";
+    // Tentativa de correção: garantir o seed ANTES do getShop(),
+    // exatamente como /api/seed faz — a única diferença de ordem
+    // entre as duas rotas hoje.
+    await ensureSeeded();
     const shop = await getShop();
     const probe = await dbProbe();
     if (preview && !shop.round) {

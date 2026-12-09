@@ -81,21 +81,29 @@ export type DbProbe = {
   rounds_n: number | null;
   coffees_n: number | null;
   round_labels: string[];
+  db_oid: number | null;
+  table_oids: { relname: string; relfilenode: number }[];
+  probe_round_rows: { id: number; label: string; deadline: string | null; status: string }[];
+  probe_coffee_rows: { id: number; name: string; sweetness: string; acidity: string; body: string }[];
   error?: string;
 };
 
 export async function dbProbe(): Promise<DbProbe> {
-  const empty: DbProbe = { db: null, usr: null, schema: null, rounds_n: null, coffees_n: null, round_labels: [] };
+  const empty: DbProbe = { db: null, usr: null, schema: null, rounds_n: null, coffees_n: null, round_labels: [], db_oid: null, table_oids: [], probe_round_rows: [], probe_coffee_rows: [] };
   if (!useNeon()) return empty;
   try {
     const db = sql();
-    const [dbRows, usrRows, schemaRows, roundsRows, coffeesRows, labelRows] = await Promise.all([
+    const [dbRows, usrRows, schemaRows, roundsRows, coffeesRows, labelRows, oidRows, tableOidRows, probeRoundRows, probeCoffeeRows] = await Promise.all([
       db`SELECT current_database() AS db`,
       db`SELECT current_user AS usr`,
       db`SELECT current_schema() AS schema`,
       db`SELECT COUNT(*)::int AS n FROM rounds`,
       db`SELECT COUNT(*)::int AS n FROM coffees`,
       db`SELECT label FROM rounds ORDER BY id`,
+      db`SELECT oid FROM pg_database WHERE datname = current_database()`,
+      db`SELECT relname, relfilenode FROM pg_class WHERE relname IN ('rounds','coffees') ORDER BY relname`,
+      db`SELECT id, label, deadline, status FROM rounds ORDER BY id DESC`,
+      db`SELECT id, name, sweetness, acidity, body FROM coffees WHERE active_catalog = TRUE ORDER BY sort_order`,
     ]);
     return {
       db: (dbRows[0] as unknown as Record<string, unknown>)?.db as string ?? null,
@@ -104,6 +112,14 @@ export async function dbProbe(): Promise<DbProbe> {
       rounds_n: finiteInt((roundsRows[0] as unknown as Record<string, unknown>)?.n, 0),
       coffees_n: finiteInt((coffeesRows[0] as unknown as Record<string, unknown>)?.n, 0),
       round_labels: (labelRows as unknown as { label: string }[]).map((r) => String(r.label)),
+      db_oid: finiteInt((oidRows[0] as unknown as Record<string, unknown>)?.oid, 0) || null,
+      table_oids: (tableOidRows as unknown as { relname: string; relfilenode: number | string }[]).map((r) => ({ relname: String(r.relname), relfilenode: finiteInt(r.relfilenode, 0) })),
+      // Mesmas consultas do getShop(), rodando na mesma conexão: se
+      // estas linhas forem as reais e as do getShop() forem as do
+      // seed, a divergência está dentro do getShop(), não no banco.
+      // Deadline normalizada igual ao getShop() (normalizeDate).
+      probe_round_rows: (probeRoundRows as unknown as { id: number; label: string; deadline: unknown; status: string }[]).map((r) => ({ id: finiteInt(r.id, 0), label: String(r.label), deadline: normalizeDate(r.deadline), status: String(r.status) })),
+      probe_coffee_rows: (probeCoffeeRows as unknown as { id: number; name: string; sweetness: string; acidity: string; body: string }[]).map((r) => ({ id: finiteInt(r.id, 0), name: String(r.name), sweetness: String(r.sweetness ?? ""), acidity: String(r.acidity ?? ""), body: String(r.body ?? "") })),
     };
   } catch (e) {
     return { ...empty, error: String(e) };
