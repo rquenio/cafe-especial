@@ -2,7 +2,7 @@
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
-type Coffee = { id: number; name: string; region: string; variety: string; notes: string; sweetness: string; acidity: string; body: string; active: boolean };
+type Coffee = { id: number; name: string; region: string; variety: string; notes: string; sweetness: string; acidity: string; body: string; active: boolean; photo?: string | null };
 type Shop = { settings: { pix_key: string; pack_price_cents: number; fee_cents: number; list_price_cents: number }; round: { id: number; label: string; deadline: string | null; status: string } | null; coffees: Coffee[]; preview?: boolean };
 
 const brl = (c: number) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -152,7 +152,7 @@ function ShopInner() {
       <p>Preço: <b>{brl(shop.settings.pack_price_cents)}</b> por pacote de 500g (preço de referência: {brl(shop.settings.list_price_cents)}).<br />
       💡 <b>Quanto mais café a turma pedir junta, mais barato sai pra todo mundo.</b><br />
       Frete de R$ 4,00 por pedido, uma vez só, para ir buscar os cafés. Os cafés são entregues em mãos, no trabalho.</p>
-      {shop.round?.deadline && fmtDate(shop.round.deadline) && <p><b>Prazo desta rodada: {fmtDate(shop.round.deadline)}</b> — depois disso não dá mais para pedir.</p>}
+      {shop.round && <p><b>Rodada {shop.round.label}</b>{shop.round.deadline && fmtDate(shop.round.deadline) && <> — prazo: <b>{fmtDate(shop.round.deadline)}</b> — depois disso não dá mais para pedir.</>}</p>}
       {closed ? (
         <div className="card"><h2>Pedidos encerrados</h2><p>Esta rodada já foi encerrada. Aguarde a próxima rodada do mês que vem. 🙂</p></div>
       ) : (
@@ -166,6 +166,7 @@ function ShopInner() {
           {shop.coffees.filter((c) => c.active).map((c) => (
             <div className="card" key={c.id}>
               <h2 style={{ marginTop: 0 }}>{c.name} — 500g</h2>
+              {c.photo && <img src={c.photo} alt={`Rótulo do café ${c.name}`} style={{ maxWidth: "100%", borderRadius: 8 }} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />}
               <p>{c.region}{c.variety ? ` • ${c.variety}` : ""}</p>
               <p><b>Sabor:</b> {c.notes || "—"}</p>
               {(c.sweetness || c.acidity || c.body) && <p>{[c.sweetness && `Doçura: ${c.sweetness}`, c.acidity && `Acidez: ${c.acidity}`, c.body && `Corpo: ${c.body}`].filter(Boolean).join(" • ")}</p>}

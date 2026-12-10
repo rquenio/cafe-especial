@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 
-type Coffee = { id: number; name: string; region: string; variety: string; notes: string; sweetness: string; acidity: string; body: string; active_catalog: boolean; active?: boolean };
+type Coffee = { id: number; name: string; region: string; variety: string; notes: string; sweetness: string; acidity: string; body: string; active_catalog: boolean; active?: boolean; photo?: string | null };
 type Order = { id: number; round_number?: number; name: string; whatsapp: string; status: string; total_cents: number; paid_cents: number; balance_due_cents: number; credit_cents: number; receipt_sent: boolean; comment: string; items: { coffee_id: number; coffee_name?: string; variant: string; qty: number }[] };
 type Data = {
   settings: { pix_key: string; pack_price_cents: number; fee_cents: number; list_price_cents: number };
@@ -61,6 +61,12 @@ export default function Painel() {
   // nada) e nenhum teste automatizado consegue responder a ela, então
   // o 1º clique só arma a confirmação na própria página e o 2º apaga.
   const [confirmClear, setConfirmClear] = useState(false);
+  // Confirmação de excluir café em dois passos, igual ao cancelamento
+  // e ao limpar pedidos — sem window.confirm, que travava.
+  const [confirmDeleteCoffeeId, setConfirmDeleteCoffeeId] = useState<number | null>(null);
+  // Estado do botão "Atualizar" (recarrega pedidos, cafés e lista do
+  // fornecedor sem recarregar a página).
+  const [refreshing, setRefreshing] = useState(false);
 
   async function viewReceipt(orderId: number) {
     setReceiptLoading((r) => ({ ...r, [orderId]: true }));
@@ -92,6 +98,33 @@ export default function Painel() {
     setRoundLabel(display?.label || ""); setRoundDeadline(display?.deadline || "");
   }
   useEffect(() => { load(); }, []);
+
+  // Atualização leve: recarrega pedidos, cafés e lista do fornecedor
+  // SEM tocar nos campos que o organizador pode estar digitando
+  // (nome/prazo da rodada, doçura/acidez/corpo) e SEM remontar os
+  // cards de café — é o que o botão "Atualizar" e a atualização
+  // automática usam. Pedido feito na loja aparece no painel sozinho.
+  async function refresh() {
+    try {
+      const res = await fetch("/api/admin/data", { cache: "no-store" });
+      if (!res.ok) { setLogged(false); return; }
+      const d = await res.json();
+      setData(d);
+    } catch {
+      // Mantém na tela os dados que já estavam carregados.
+    }
+  }
+  // O painel se atualiza sozinho: a cada 30 segundos e quando a aba
+  // volta a ficar visível (ex.: organizador volta da loja). Só roda
+  // com o painel aberto e logado.
+  useEffect(() => {
+    if (!logged) return;
+    const tick = () => { if (document.visibilityState === "visible") { setRefreshing(true); refresh().finally(() => setRefreshing(false)); } };
+    const id = setInterval(tick, 30000);
+    const onVis = () => { if (!document.hidden) { setRefreshing(true); refresh().finally(() => setRefreshing(false)); } };
+    document.addEventListener("visibilitychange", onVis);
+    return () => { clearInterval(id); document.removeEventListener("visibilitychange", onVis); };
+  }, [logged]);
 
   async function login(e: React.FormEvent) {
     e.preventDefault();
@@ -205,7 +238,9 @@ export default function Painel() {
         <button className={tab === "rodada" ? "" : "secondary"} onClick={() => setTab("rodada")}>Rodada e preços</button>
         <button className={tab === "fornecedor" ? "" : "secondary"} onClick={() => setTab("fornecedor")}>Lista do fornecedor</button>
         <button className={tab === "teste" ? "" : "secondary"} onClick={() => setTab("teste")}>Modo de teste</button>
+        <button className="secondary" disabled={refreshing} onClick={() => { setRefreshing(true); refresh().finally(() => setRefreshing(false)); }}>{refreshing ? "Atualizando..." : "🔄 Atualizar"}</button>
       </div>
+      <p className="muted">Os dados atualizam sozinhos a cada 30 segundos — ou toque em Atualizar para ver na hora os pedidos feitos na loja.</p>
 
       {tab === "pedidos" && (
         <div>
@@ -268,9 +303,19 @@ export default function Painel() {
           {data.coffees.map((c) => (
             <div className="card" key={`${c.id}-${coffeeRefresh}`}>
               <h2 style={{ marginTop: 0 }}>{c.name} {c.active ? "🟢 na rodada" : "⚪ fora desta rodada"}</h2>
+              {c.photo && <img src={c.photo} alt={`Rótulo do café ${c.name}`} style={{ maxWidth: "100%", borderRadius: 8 }} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />}
               <p>{c.region} • {c.variety} • {c.notes}</p>
               {(c.sweetness || c.acidity || c.body) && <p>{[c.sweetness && `Doçura: ${c.sweetness}`, c.acidity && `Acidez: ${c.acidity}`, c.body && `Corpo: ${c.body}`].filter(Boolean).join(" • ")}</p>}
               <button disabled={!displayRound || busyKey === `toggle-${c.id}`} onClick={() => act({ action: "toggle-coffee", roundId: displayRound?.id, coffeeId: c.id, active: !c.active }, `toggle-${c.id}`, "Salvando...")}>{busyKey === `toggle-${c.id}` ? busyLabel : (c.active ? "Desligar nesta rodada" : "Ligar nesta rodada")}</button>
+              {" "}
+              {confirmDeleteCoffeeId === c.id ? (
+                <>
+                  <button className="danger" disabled={busyKey === `delete-${c.id}`} onClick={() => { setConfirmDeleteCoffeeId(null); act({ action: "delete-coffee", coffeeId: c.id }, `delete-${c.id}`, "Excluindo..."); }}>{busyKey === `delete-${c.id}` ? busyLabel : "Sim, excluir do catálogo"}</button>{" "}
+                  <button className="secondary" disabled={busyKey === `delete-${c.id}`} onClick={() => setConfirmDeleteCoffeeId(null)}>Não, manter café</button>
+                </>
+              ) : (
+                <button className="danger" disabled={busyKey === `delete-${c.id}`} onClick={() => setConfirmDeleteCoffeeId(c.id)}>Excluir do catálogo</button>
+              )}
               {!displayRound && <p className="muted">Ainda não há nenhuma rodada. Crie uma na aba “Rodada e preços”.</p>}
               <div style={{ marginTop: 12 }}>
                 <label>Doçura (opcional)</label><input defaultValue={c.sweetness} id={`sw-${c.id}`} />

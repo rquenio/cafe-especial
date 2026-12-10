@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { isAdmin } from "@/lib/auth";
 import {
-  addCoffee, clearAllOrders, confirmDifference, createRound, getReceipt, setCoffeeCatalog,
+  addCoffee, clearAllOrders, confirmDifference, createRound, deleteCoffee, getReceipt, setCoffeeCatalog,
   setOrderStatus, setRoundStatus, toggleRoundCoffee, updateCoffee,
   updateRound, updateSettings,
 } from "@/lib/store";
@@ -38,6 +38,7 @@ export async function POST(req: Request) {
     }
     else if (a === "add-coffee") await addCoffee(body.coffee || {});
     else if (a === "update-coffee") { coffeeId = validId(body.coffeeId); if (coffeeId === null) return badId(); await updateCoffee(coffeeId, body.coffee || {}); }
+    else if (a === "delete-coffee") { coffeeId = validId(body.coffeeId); if (coffeeId === null) return badId(); await deleteCoffee(coffeeId); }
     else if (a === "catalog-coffee") { coffeeId = validId(body.coffeeId); if (coffeeId === null) return badId(); await setCoffeeCatalog(coffeeId, Boolean(body.active)); }
     else if (a === "update-round") { roundId = validId(body.roundId); if (roundId === null) return badId(); await updateRound(roundId, String(body.label || ""), body.deadline || null); }
     else if (a === "set-round-status") { roundId = validId(body.roundId); if (roundId === null) return badId(); await setRoundStatus(roundId, body.status === "closed" ? "closed" : "open"); }
@@ -54,6 +55,8 @@ export async function POST(req: Request) {
     } else return NextResponse.json({ error: "Ação desconhecida." }, { status: 400 });
     return NextResponse.json({ ok: true });
   } catch (e) {
-    return NextResponse.json({ error: String(e) }, { status: 500 });
+    // Mensagem limpa, sem o prefixo "Error: " — o painel mostra esse
+    // texto direto para o organizador.
+    return NextResponse.json({ error: (e as Error)?.message || String(e) }, { status: 500 });
   }
 }

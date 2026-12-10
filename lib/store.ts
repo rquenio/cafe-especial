@@ -11,7 +11,17 @@ export type Coffee = {
   id: number; name: string; region: string; variety: string; notes: string;
   sweetness: string; acidity: string; body: string;
   active_catalog: boolean; sort_order: number; active?: boolean;
+  // Foto do rótulo, quando existe em /public/coffees/<slug>.jpg.
+  // Café sem foto fica sem imagem no card — nada quebra.
+  photo?: string | null;
 };
+
+// Foto do rótulo: o arquivo é /public/coffees/<slug-do-nome>.jpg.
+// O slug tira acento, minúsculas e troca o resto por "-".
+export function coffeePhoto(name: string): string | null {
+  const slug = String(name || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return slug ? `/coffees/${slug}.jpg` : null;
+}
 export type Round = { id: number; label: string; deadline: string | null; status: string; created_at?: string };
 export type OrderItem = { coffee_id: number; coffee_name?: string; variant: string; qty: number };
 export type Order = {
@@ -371,7 +381,7 @@ export async function getShop() {
   if (!useNeon()) {
     allRounds = [...mem.rounds].sort((a, b) => b.id - a.id);
     const display = round ?? allRounds[0] ?? null;
-    coffees = mem.coffees.filter((c) => c.active_catalog).map((c) => ({ ...c, active: display ? (mem.roundCoffees.find((rc) => rc.round_id === display.id && rc.coffee_id === c.id)?.active ?? true) : true }));
+    coffees = mem.coffees.filter((c) => c.active_catalog).map((c) => ({ ...c, photo: coffeePhoto(c.name), active: display ? (mem.roundCoffees.find((rc) => rc.round_id === display.id && rc.coffee_id === c.id)?.active ?? true) : true }));
   } else {
     const db = sql();
     // Rodadas + cafés em 2 consultas paralelas; os ativos da rodada
@@ -386,7 +396,7 @@ export async function getShop() {
       ? await db`SELECT /* live */ coffee_id, active FROM round_coffees WHERE round_id = ${display.id}`
       : [];
     const activeByCoffee = new Map((rcRows as unknown as { coffee_id: number; active: boolean }[]).map((rc) => [rc.coffee_id, Boolean(rc.active)]));
-    coffees = (crows as unknown as Coffee[]).map((c) => ({ ...c, active: display ? (activeByCoffee.get(c.id) ?? true) : true }));
+    coffees = (crows as unknown as Coffee[]).map((c) => ({ ...c, photo: coffeePhoto(c.name), active: display ? (activeByCoffee.get(c.id) ?? true) : true }));
   }
   return { settings, round, coffees, rounds: allRounds };
 }
@@ -701,6 +711,28 @@ export async function setCoffeeCatalog(id: number, active: boolean) {
   if (!useNeon()) { const c = mem.coffees.find((x) => x.id === id); if (c) c.active_catalog = active; return; }
   const db = sql();
   await db`UPDATE coffees SET active_catalog = ${active} WHERE id = ${id}`;
+}
+
+// Exclui o café do catálogo de vez (some do painel e da loja).
+// Bloqueia quando o café já tem pedidos: os itens de pedidos antigos
+// apontam para ele (order_items.coffee_id REFERENCES coffees(id)) e
+// apagar quebraria o histórico. Nesse caso o organizador desliga o
+// café da rodada em vez de excluir. round_coffees é apagado junto
+// (ON DELETE CASCADE).
+export async function deleteCoffee(id: number) {
+  id = requireId(id, "Café inválido.");
+  await ensureSeeded();
+  if (!useNeon()) {
+    const used = mem.orders.some((o) => o.items.some((i) => i.coffee_id === id));
+    if (used) throw new Error("Não dá para excluir: este café já tem pedidos. Desligue-o da rodada em vez de excluir.");
+    mem.coffees = mem.coffees.filter((c) => c.id !== id);
+    mem.roundCoffees = mem.roundCoffees.filter((rc) => rc.coffee_id !== id);
+    return;
+  }
+  const db = sql();
+  const used = await db`SELECT 1 FROM order_items WHERE coffee_id = ${id} LIMIT 1`;
+  if (used.length > 0) throw new Error("Não dá para excluir: este café já tem pedidos. Desligue-o da rodada em vez de excluir.");
+  await db`DELETE FROM coffees WHERE id = ${id}`;
 }
 
 export async function updateRound(id: number, label: string, deadline: string | null) {
