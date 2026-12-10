@@ -56,6 +56,11 @@ export default function Painel() {
   // o botão sempre responde ao 1º clique — era o window.confirm que
   // ficava travado e não mostrava nada.
   const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null);
+  // Confirmação de limpar pedidos em dois passos, igual ao cancelamento:
+  // o window.confirm travava (a janelinha aparecia e sumia sem apagar
+  // nada) e nenhum teste automatizado consegue responder a ela, então
+  // o 1º clique só arma a confirmação na própria página e o 2º apaga.
+  const [confirmClear, setConfirmClear] = useState(false);
 
   async function viewReceipt(orderId: number) {
     setReceiptLoading((r) => ({ ...r, [orderId]: true }));
@@ -138,7 +143,6 @@ export default function Painel() {
   }
 
   async function clearOrders() {
-    if (!confirm("Tem certeza? Isso apaga TODOS os pedidos antigos e não pode ser desfeito.")) return;
     setClearing(true);
     setMsg("Limpando...");
     try {
@@ -150,6 +154,7 @@ export default function Painel() {
       setMsg("Não consegui limpar os pedidos. Tente de novo.");
     } finally {
       setClearing(false);
+      setConfirmClear(false);
       load();
     }
   }
@@ -318,7 +323,14 @@ export default function Painel() {
           <div className="card">
             <h2>Limpar todos os pedidos antigos</h2>
             <p>Apaga TODOS os pedidos de TODAS as rodadas (inclusive cancelados) e começa do zero. Os cafés, os preços e a rodada atual continuam. Isso não pode ser desfeito.</p>
-            <button className="danger" disabled={clearing} onClick={clearOrders}>{clearing ? "Limpando..." : "Limpar todos os pedidos antigos"}</button>
+            {confirmClear ? (
+              <>
+                <button className="danger" disabled={clearing} onClick={clearOrders}>{clearing ? "Limpando..." : "Sim, apagar todos os pedidos"}</button>{" "}
+                <button className="secondary" disabled={clearing} onClick={() => setConfirmClear(false)}>Não, manter pedidos</button>
+              </>
+            ) : (
+              <button className="danger" disabled={clearing} onClick={() => setConfirmClear(true)}>Limpar todos os pedidos antigos</button>
+            )}
           </div>
           <div className="card">
             <h2>Preços</h2>
