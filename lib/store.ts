@@ -29,7 +29,10 @@ export type Order = {
 export type Settings = { pix_key: string; pack_price_cents: number; fee_cents: number; list_price_cents: number };
 
 const useNeon = () => Boolean(process.env.DATABASE_URL);
-const sql = () => neon(process.env.DATABASE_URL as string);
+// cache: "no-store" — o fetch do Next.js não pode guardar em cache as
+// respostas do banco: sem isso, uma consulta antiga podia voltar como
+// se fosse atual. Vale para TODAS as consultas, em todas as rotas.
+const sql = () => neon(process.env.DATABASE_URL as string, { fetchOptions: { cache: "no-store" } });
 
 // Diagnóstico seguro da fonte de dados (calculado a cada requisição,
 // nunca em build): diz se este servidor está lendo o Neon ou caindo
@@ -330,7 +333,7 @@ export async function getSettings(): Promise<Settings> {
   await ensureSeeded();
   if (!useNeon()) return { ...mem.settings, pack_price_cents: finiteInt(mem.settings.pack_price_cents, PACK_PRICE_CENTS), fee_cents: finiteInt(mem.settings.fee_cents, FEE_CENTS), list_price_cents: finiteInt(mem.settings.list_price_cents, LIST_PRICE_CENTS) };
   const db = sql();
-  const rows = await db`SELECT pix_key, pack_price_cents, fee_cents, list_price_cents FROM settings WHERE id = 1`;
+  const rows = await db`SELECT /* live */ pix_key, pack_price_cents, fee_cents, list_price_cents FROM settings WHERE id = 1`;
   if (!rows[0]) return { pix_key: PIX_KEY, pack_price_cents: PACK_PRICE_CENTS, fee_cents: FEE_CENTS, list_price_cents: LIST_PRICE_CENTS };
   const r = rows[0] as unknown as Record<string, unknown>;
   // Higieniza: se algum valor vier nulo, inválido ou NaN do banco,
@@ -347,7 +350,7 @@ export async function getOpenRound(): Promise<Round | null> {
   await ensureSeeded();
   if (!useNeon()) return mem.rounds.find((r) => r.status === "open") || null;
   const db = sql();
-  const rows = await db`SELECT id, label, deadline, status FROM rounds WHERE status = 'open' ORDER BY id DESC LIMIT 1`;
+  const rows = await db`SELECT /* live */ id, label, deadline, status FROM rounds WHERE status = 'open' ORDER BY id DESC LIMIT 1`;
   if (!rows[0]) return null;
   return { ...rows[0], deadline: normalizeDate(rows[0].deadline) } as Round;
 }
@@ -374,13 +377,13 @@ export async function getShop() {
     // Rodadas + cafés em 2 consultas paralelas; os ativos da rodada
     // exibida vêm numa ÚNICA consulta (antes era 1 SELECT por café).
     const [rrows, crows] = await Promise.all([
-      db`SELECT id, label, deadline, status FROM rounds ORDER BY id DESC`,
-      db`SELECT id, name, region, variety, notes, sweetness, acidity, body, active_catalog, sort_order FROM coffees WHERE active_catalog = TRUE ORDER BY sort_order`,
+      db`SELECT /* live */ id, label, deadline, status FROM rounds ORDER BY id DESC`,
+      db`SELECT /* live */ id, name, region, variety, notes, sweetness, acidity, body, active_catalog, sort_order FROM coffees WHERE active_catalog = TRUE ORDER BY sort_order`,
     ]);
     allRounds = (rrows as unknown as Record<string, unknown>[]).map((r) => ({ id: r.id as number, label: r.label as string, deadline: normalizeDate(r.deadline), status: r.status as string }));
     const display = round ?? allRounds[0] ?? null;
     const rcRows = display
-      ? await db`SELECT coffee_id, active FROM round_coffees WHERE round_id = ${display.id}`
+      ? await db`SELECT /* live */ coffee_id, active FROM round_coffees WHERE round_id = ${display.id}`
       : [];
     const activeByCoffee = new Map((rcRows as unknown as { coffee_id: number; active: boolean }[]).map((rc) => [rc.coffee_id, Boolean(rc.active)]));
     coffees = (crows as unknown as Coffee[]).map((c) => ({ ...c, active: display ? (activeByCoffee.get(c.id) ?? true) : true }));
