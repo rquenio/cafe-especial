@@ -10,7 +10,7 @@ type Data = {
   viewRoundId: number | null;
   viewRound: { id: number; label: string; deadline: string | null; status: string } | null;
   coffees: Coffee[]; orders: Order[];
-  supplier: { aggregated: { coffee: string; variant: string; qty: number }[]; totalPacks: number; totalCents: number; text: string };
+  supplier: { aggregated: { coffee: string; variant: string; qty: number }[]; totalPacks: number; totalCents: number; text: string; deliveryText: string };
   reminder: string;
 };
 const brl = (c: number) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -226,6 +226,12 @@ export default function Painel() {
   };
   const unpaid = data.orders.filter((o) => o.status === "aguardando" || o.balance_due_cents > 0);
   const confirmed = data.orders.filter((o) => o.status === "confirmado");
+  // Lista do fornecedor separada por moagem, para mandar para o
+  // fornecedor sem misturar moído com em grãos.
+  const supplierMoido = data.supplier.aggregated.filter((a) => a.variant === "moido");
+  const supplierGraos = data.supplier.aggregated.filter((a) => a.variant === "graos");
+  const supplierMoidoPacks = supplierMoido.reduce((s, a) => s + a.qty, 0);
+  const supplierGraosPacks = supplierGraos.reduce((s, a) => s + a.qty, 0);
 
   return (
     <div>
@@ -386,16 +392,35 @@ export default function Painel() {
       )}
 
       {tab === "fornecedor" && (
+        <div>
         <div className="card">
           <h2>Lista do fornecedor — só pedidos confirmados ({confirmed.length})</h2>
           <p className="muted">Rodada: <b>{(data.viewRound ?? displayRound)?.label || "nenhuma"}</b> — só entram pedidos confirmados desta rodada. Pedidos cancelados e de rodadas anteriores não entram.</p>
-          {data.supplier.aggregated.map((a) => <p key={`${a.coffee}-${a.variant}`}>{a.qty}x {a.coffee} — {a.variant === "moido" ? "moído" : "em grãos"} (500g)</p>)}
+          {supplierMoido.length > 0 && (
+            <>
+              <h3>Moído — {supplierMoidoPacks} pacote(s)</h3>
+              {supplierMoido.map((a) => <p key={`${a.coffee}-${a.variant}`}>{a.qty}x {a.coffee} — moído (500g)</p>)}
+            </>
+          )}
+          {supplierGraos.length > 0 && (
+            <>
+              <h3>Em grãos — {supplierGraosPacks} pacote(s)</h3>
+              {supplierGraos.map((a) => <p key={`${a.coffee}-${a.variant}`}>{a.qty}x {a.coffee} — em grãos (500g)</p>)}
+            </>
+          )}
           <p><b>Total: {data.supplier.totalPacks} pacotes ({(data.supplier.totalPacks / 2).toLocaleString("pt-BR")} kg)</b></p>
           {confirmed.length > 0 && <p><b>Valores: {brl(data.supplier.totalCents - confirmed.length * data.settings.fee_cents)} de café + {brl(confirmed.length * data.settings.fee_cents)} de frete = {brl(data.supplier.totalCents)}</b> <span className="muted">(frete de {brl(data.settings.fee_cents)} uma vez só por pedido)</span></p>}
           <pre>{data.supplier.text}</pre>
           <button className="secondary" onClick={() => copyText(data.supplier.text, "lista")}>{copiedKey === "lista" ? "Copiado!" : "Copiar lista"}</button>
           <h2>Por pessoa</h2>
           {confirmed.map((o) => <p key={o.id}><b>{o.name}:</b> {o.items.map((i) => `${i.qty}x ${i.coffee_name} (${i.variant === "moido" ? "moído" : "grãos"})`).join(", ")} — {brl(o.total_cents)} ({breakdown(o.total_cents, data.settings.fee_cents)})</p>)}
+        </div>
+        <div className="card">
+          <h2>Lista de entrega — só pedidos confirmados ({confirmed.length})</h2>
+          <p className="muted">Uma linha por pessoa, pronta para copiar e colar na hora de entregar os cafés no trabalho.</p>
+          <pre>{data.supplier.deliveryText}</pre>
+          <button className="secondary" onClick={() => copyText(data.supplier.deliveryText, "entrega")}>{copiedKey === "entrega" ? "Copiado!" : "Copiar lista de entrega"}</button>
+        </div>
         </div>
       )}
 

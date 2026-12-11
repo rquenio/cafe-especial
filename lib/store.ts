@@ -619,14 +619,32 @@ export async function getSupplier(roundId: number) {
     }
   }
   const aggregated = [...byCoffee.values()].sort((a, b) => a.coffee.localeCompare(b.coffee, "pt-BR") || a.variant.localeCompare(b.variant, "pt-BR"));
-  const lines = aggregated.map((a) => `${a.qty}x ${a.coffee} — ${a.variant === "moido" ? "moído" : "em grãos"} (500g)`);
   const settings = await settingsPromise;
   const money = (c: number) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
   const feeTotal = orders.length * settings.fee_cents;
-  const textLines = ["LISTA DO FORNECEDOR — Café Especial", ...lines, "", `Total: ${totalPacks} pacotes (${(totalPacks / 2).toLocaleString("pt-BR")} kg) — ${orders.length} pedidos confirmados`];
+  // Lista do fornecedor separada por moagem: primeiro todo o moído,
+  // depois todo o em grãos, cada seção com seu subtotal — mandar
+  // tudo misturado por café confundia o fornecedor.
+  const moidoLines = aggregated.filter((a) => a.variant === "moido").map((a) => `${a.qty}x ${a.coffee} — moído (500g)`);
+  const graosLines = aggregated.filter((a) => a.variant === "graos").map((a) => `${a.qty}x ${a.coffee} — em grãos (500g)`);
+  const moidoPacks = aggregated.filter((a) => a.variant === "moido").reduce((s, a) => s + a.qty, 0);
+  const graosPacks = aggregated.filter((a) => a.variant === "graos").reduce((s, a) => s + a.qty, 0);
+  const textLines = ["LISTA DO FORNECEDOR — Café Especial", ""];
+  if (moidoLines.length > 0) textLines.push("MOÍDO:", ...moidoLines, `Total moído: ${moidoPacks} pacote(s)`, "");
+  if (graosLines.length > 0) textLines.push("EM GRÃOS:", ...graosLines, `Total em grãos: ${graosPacks} pacote(s)`, "");
+  if (orders.length === 0) textLines.push("Nenhum pedido confirmado ainda.", "");
+  textLines.push(`Total: ${totalPacks} pacotes (${(totalPacks / 2).toLocaleString("pt-BR")} kg) — ${orders.length} pedidos confirmados`);
   if (orders.length > 0) textLines.push(`Valores: ${money(totalCents - feeTotal)} de café + ${money(feeTotal)} de frete = ${money(totalCents)} (frete de ${money(settings.fee_cents)} uma vez só por pedido)`);
   const text = textLines.join("\n");
-  return { aggregated, perPerson: orders, totalPacks, totalCents, text };
+  // Lista de entrega: uma linha simples por pessoa, pronta para copiar
+  // e colar na hora de entregar os cafés no trabalho. Só pedidos
+  // confirmados entram — pedido não pago não conta.
+  const deliveryLines = orders.map((o) => {
+    const items = o.items.map((it) => `${it.qty}x ${it.coffee_name || "?"} ${it.variant === "moido" ? "moído" : "em grãos"}`).join(", ");
+    return `#${o.round_number ?? o.id} ${o.name}: ${items} (${money(finiteInt(o.total_cents, 0))})`;
+  });
+  const deliveryText = ["LISTA DE ENTREGA — Café Especial", "", ...(deliveryLines.length > 0 ? deliveryLines : ["Nenhum pedido confirmado ainda."]), "", `Total: ${orders.length} pedido(s) — ${totalPacks} pacote(s)`].join("\n");
+  return { aggregated, perPerson: orders, totalPacks, totalCents, text, deliveryText };
 }
 
 // ---------- admin: cafés e rodadas ----------
