@@ -560,7 +560,11 @@ export async function confirmDifference(id: number): Promise<Order | null> {
 
 export async function getAdminData(requestedRoundId?: number | null) {
   await ensureSeeded();
-  const shop = await getShop();
+  // O painel recebe as configurações COMPLETAS (com os emails
+  // cadastrados). A loja pública usa getShop(), que esconde os
+  // emails — reaproveitar o settings da loja aqui fazia o campo de
+  // email "sumir" no painel depois de salvar, mesmo salvando certo.
+  const [shop, settings] = await Promise.all([getShop(), getSettings()]);
   // Rodada em exibição: a pedida, se existir; senão a aberta; senão a
   // mais recente. Os pedidos mostrados são SÓ dessa rodada — pedidos de
   // rodadas anteriores ficam guardados no histórico, nunca somem, mas
@@ -584,7 +588,7 @@ export async function getAdminData(requestedRoundId?: number | null) {
       orders = await assembleOrders(rows as unknown[], items as unknown[]);
     }
   }
-  return { ...shop, orders, viewRoundId, viewRound };
+  return { ...shop, settings, orders, viewRoundId, viewRound };
 }
 
 // Apaga TODOS os pedidos de TODAS as rodadas (e os comprovantes e itens
