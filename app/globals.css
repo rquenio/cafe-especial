@@ -10,6 +10,7 @@ body {
   background: #faf5ec;
   color: #2b1d12;
   line-height: 1.5;
+  overflow-x: hidden; /* hero de borda a borda sem rolagem lateral */
 }
 a { color: #7c4a1e; }
 h1, h2, h3 { font-family: var(--font-fraunces), Georgia, serif; }
@@ -35,13 +36,22 @@ footer { text-align: center; color: #a08b72; font-size: 13px; padding: 20px 16px
 h1 { font-size: 32px; line-height: 1.2; margin: 8px 0; }
 h2 { font-size: 24px; margin: 28px 0 12px; }
 
-/* Hero da loja: foto de café até o topo, atrás da barra superior. */
+/* Hero da loja: foto de café até o topo, atrás da barra superior,
+   de borda a borda da janela (full-bleed), mesmo dentro da coluna
+   central de 920px. */
 .hero {
-  margin: -92px -16px 26px;
+  width: 100vw;
+  margin-left: calc(50% - 50vw);
+  margin-right: calc(50% - 50vw);
+  margin-top: -92px;
+  margin-bottom: 26px;
   padding: 118px 20px 46px;
   text-align: center; color: #f5e9d7;
   background: linear-gradient(rgba(36, 20, 7, .62), rgba(36, 20, 7, .78)), url(/hero.jpg) center / cover;
 }
+/* Versão baixinha do hero, para "Meu pedido": mesma foto, só um
+   pedaço, pra manter a coerência visual das páginas do cliente. */
+.hero-slim { padding-bottom: 34px; }
 .hero h1 { font-size: 46px; font-weight: 800; margin: 0 0 6px; }
 .hero p { margin: 0; color: #e8d5b8; font-size: 17px; }
 .round-pill {

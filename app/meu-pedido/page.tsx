@@ -91,8 +91,10 @@ export default function MeuPedido() {
 
   return (
     <div>
-      <h1>Meu pedido</h1>
-      <p className="big">Digite o mesmo WhatsApp que você usou no pedido.</p>
+      <section className="hero hero-slim">
+        <h1>Meu pedido</h1>
+        <p>Digite o mesmo WhatsApp que você usou no pedido.</p>
+      </section>
       <div className="card">
         <label>Seu WhatsApp</label>
         <input value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} placeholder="(21) 99999-9999" />
