@@ -165,9 +165,7 @@ function ShopInner() {
       </div>
       <div className="warning">⚠️ ATENÇÃO: o pedido só vale depois do pagamento.<br />Sem pagar, o pedido NÃO vale.</div>
       <p className="notice">
-        Preço: <b>{brl(shop.settings.pack_price_cents)}</b> por pacote de 500g (preço de referência: {brl(shop.settings.list_price_cents)}).<br />
-        💡 <b>Quanto mais café a turma pedir junta, mais barato sai pra todo mundo.</b><br />
-        Frete de R$ 4,00 por pedido, uma vez só, para ir buscar os cafés. Os cafés são entregues em mãos, no trabalho.
+        Quanto mais café a turma pede, melhor o preço: <b>{brl(shop.settings.pack_price_cents)}</b> por pacote de 500g <s>{brl(shop.settings.list_price_cents)}</s>
       </p>
       {closed ? (
         <div className="card"><h2>Pedidos encerrados</h2><p>{deadlinePassed && shop.round?.status === "open" ? `O prazo desta rodada já passou${shop.round.deadline && fmtDate(shop.round.deadline) ? ` (era ${fmtDate(shop.round.deadline)})` : ""}. Aguarde a próxima rodada do mês que vem. 🙂` : "Esta rodada já foi encerrada. Aguarde a próxima rodada do mês que vem. 🙂"}</p></div>
