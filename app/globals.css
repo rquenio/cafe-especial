@@ -1,35 +1,167 @@
+/* Café Especial — visual v2 (2026-12-12)
+   Só aparência: nenhuma regra de pedido/pagamento mora aqui.
+   Classes antigas (.card, .warning, .steps, .totalbar, .qty, .tabs...)
+   foram mantidas para painel e "Meu pedido" herdarem o visual novo
+   sem mudar a estrutura deles. */
 * { box-sizing: border-box; }
-body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #faf6ef; color: #2b2118; line-height: 1.5; }
+body {
+  margin: 0;
+  font-family: var(--font-inter), system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: #faf5ec;
+  color: #2b1d12;
+  line-height: 1.5;
+}
 a { color: #7c4a1e; }
-.topbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; background: #3b2416; color: #fff; padding: 14px 20px; }
-.topbar a { color: #fff; text-decoration: none; font-weight: 700; }
-.topbar nav { display: flex; gap: 16px; }
-.topbar nav a { font-weight: 400; font-size: 15px; }
-main { max-width: 860px; margin: 0 auto; padding: 20px 16px 60px; }
-footer { text-align: center; color: #8a7a6a; font-size: 13px; padding: 20px; }
-h1 { font-size: 30px; line-height: 1.2; margin: 8px 0; }
-h2 { font-size: 22px; margin: 28px 0 10px; }
-.card { background: #fff; border: 1px solid #e8dccb; border-radius: 14px; padding: 18px; margin: 14px 0; }
-.warning { background: #fff3cd; border: 3px solid #d97706; border-radius: 14px; padding: 16px 18px; font-size: 20px; font-weight: 800; text-align: center; margin: 16px 0; }
-.steps { background: #fff; border-radius: 14px; padding: 14px 18px; font-size: 18px; }
-.steps b { font-size: 22px; }
-.muted { color: #7a6a5c; }
+h1, h2, h3 { font-family: var(--font-fraunces), Georgia, serif; }
+
+/* Barra do topo: transparente sobre a foto da loja; nas outras
+   páginas o degradê escuro vira a faixa do cabeçalho. */
+.topbar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 10;
+  display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+  padding: 16px 20px 34px;
+  background: linear-gradient(rgba(36, 20, 7, .88), rgba(36, 20, 7, 0));
+  color: #f5e9d7;
+}
+.topbar a { color: #f5e9d7; text-decoration: none; font-weight: 800; font-family: var(--font-fraunces), Georgia, serif; font-size: 19px; }
+.topbar nav { display: flex; gap: 10px; flex-wrap: wrap; }
+.topbar nav a {
+  font-family: var(--font-inter), system-ui, sans-serif;
+  font-weight: 600; font-size: 14px;
+  border: 1px solid rgba(245, 233, 215, .55); padding: 7px 13px; border-radius: 999px;
+}
+main { max-width: 920px; margin: 0 auto; padding: 92px 16px 70px; }
+footer { text-align: center; color: #a08b72; font-size: 13px; padding: 20px 16px 30px; }
+h1 { font-size: 32px; line-height: 1.2; margin: 8px 0; }
+h2 { font-size: 24px; margin: 28px 0 12px; }
+
+/* Hero da loja: foto de café até o topo, atrás da barra superior. */
+.hero {
+  margin: -92px -16px 26px;
+  padding: 118px 20px 46px;
+  text-align: center; color: #f5e9d7;
+  background: linear-gradient(rgba(36, 20, 7, .62), rgba(36, 20, 7, .78)), url(/hero.jpg) center / cover;
+}
+.hero h1 { font-size: 46px; font-weight: 800; margin: 0 0 6px; }
+.hero p { margin: 0; color: #e8d5b8; font-size: 17px; }
+.round-pill {
+  display: inline-block; margin-top: 18px;
+  background: #b4712f; color: #fff; font-weight: 800;
+  padding: 10px 18px; border-radius: 999px; font-size: 15px;
+}
+
+.card {
+  background: #fff; border: 1px solid #ecdfca; border-radius: 20px;
+  padding: 20px; margin: 14px 0;
+  box-shadow: 0 4px 18px rgba(59, 36, 22, .08);
+}
+
+/* Aviso principal: pulsa pra chamar atenção, sem sumir com o texto. */
+.warning {
+  background: #fff3cd; border: 3px solid #d97706; border-radius: 16px;
+  padding: 16px 18px; font-size: 19px; font-weight: 800; text-align: center; margin: 16px 0;
+  animation: piscar 1s ease-in-out infinite;
+}
+@keyframes piscar {
+  0%, 100% { background: #fff3cd; border-color: #d97706; transform: scale(1); }
+  50% { background: #fcd34d; border-color: #92400e; transform: scale(1.03); }
+}
+@media (prefers-reduced-motion: reduce) { .warning { animation: none; } }
+
+/* Passo a passo em 3 cartões. */
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 6px 0 18px; }
+.step {
+  background: #fff; border: 1px solid #ecdfca; border-radius: 16px;
+  padding: 16px; text-align: center; box-shadow: 0 2px 10px rgba(59, 36, 22, .06);
+}
+.step .num {
+  display: inline-flex; width: 34px; height: 34px; border-radius: 50%;
+  background: #b4712f; color: #fff; font-weight: 800;
+  align-items: center; justify-content: center; font-size: 17px; margin-bottom: 8px;
+}
+.step p { margin: 0; font-size: 15px; font-weight: 600; }
+
+.notice { text-align: center; color: #7a5c3e; font-size: 15px; margin: 0 0 8px; }
+.notice b { color: #b4712f; }
+.muted { color: #8a6f52; }
 .big { font-size: 20px; }
-.totalbar { position: sticky; bottom: 0; background: #3b2416; color: #fff; border-radius: 14px; padding: 14px 18px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-top: 20px; }
-.totalbar .total { font-size: 26px; font-weight: 800; }
-button, .btn { background: #7c4a1e; color: #fff; border: 0; border-radius: 10px; padding: 12px 18px; font-size: 17px; font-weight: 700; cursor: pointer; }
-button.secondary { background: #e8dccb; color: #2b2118; }
+
+/* Cards de café da loja. */
+.coffee-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.coffee {
+  background: #fff; border: 1px solid #ecdfca; border-radius: 20px;
+  overflow: hidden; box-shadow: 0 4px 18px rgba(59, 36, 22, .08);
+}
+/* Rótulo sempre inteiro, sem corte, em qualquer tela. */
+.coffee img { width: 100%; aspect-ratio: 3 / 1; object-fit: contain; background: #faf5ec; display: block; }
+.coffee-body { padding: 16px 18px 18px; }
+.coffee-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.coffee h3 { font-size: 23px; margin: 0; }
+.coffee .price { font-weight: 800; color: #b4712f; font-size: 18px; white-space: nowrap; }
+.coffee .origin { color: #8a6f52; font-size: 14px; margin: 2px 0 10px; }
+.pills { margin-bottom: 12px; }
+.pill {
+  display: inline-block; background: #f3e7d3; color: #7c4a1e;
+  border-radius: 999px; padding: 4px 12px; font-size: 13px; font-weight: 600; margin: 0 6px 6px 0;
+}
+.steppers { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.stepper { background: #faf5ec; border: 1px solid #ecdfca; border-radius: 14px; padding: 10px; text-align: center; }
+.stepper-label { font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #7c4a1e; }
+.controls { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 6px; }
+.controls button {
+  width: 44px; height: 44px; border-radius: 50%; padding: 0;
+  background: #3b2416; color: #fff; font-size: 24px; font-weight: 800; line-height: 1;
+}
+.controls button:active { background: #b4712f; }
+.controls span { font-size: 22px; font-weight: 800; min-width: 28px; text-align: center; }
+
+/* Barra do total fixa embaixo. */
+.totalbar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+  background: #241407; color: #f5e9d7;
+  padding: 14px 18px; display: flex; flex-wrap: wrap; gap: 10px;
+  align-items: center; justify-content: space-between;
+  box-shadow: 0 -4px 24px rgba(0, 0, 0, .25);
+}
+.totalbar .total { font-size: 28px; font-weight: 800; color: #fff; }
+.totalbar small { color: #d9c3a5; }
+
+button, .btn {
+  background: #b4712f; color: #fff; border: 0; border-radius: 14px;
+  padding: 13px 20px; font-size: 16px; font-weight: 800; cursor: pointer;
+  font-family: inherit;
+}
+button:active { background: #96591f; }
+button.secondary { background: #f3e7d3; color: #2b1d12; }
 button.danger { background: #b91c1c; }
 button:disabled { opacity: .5; cursor: not-allowed; }
-input, select, textarea { width: 100%; padding: 12px; font-size: 17px; border: 2px solid #d8c9b4; border-radius: 10px; margin: 6px 0 12px; background: #fff; }
-label { font-weight: 700; }
-.qty { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
-.qty button { padding: 8px 14px; font-size: 20px; }
+input, select, textarea {
+  width: 100%; padding: 14px; font-size: 17px; font-family: inherit;
+  border: 2px solid #e0cfb2; border-radius: 12px; margin: 6px 0 16px; background: #fffdf8;
+}
+label { font-weight: 800; font-size: 15px; }
+
+/* Quantidade no "Meu pedido" (edição) e afins. */
+.qty { display: flex; gap: 8px; align-items: center; margin: 6px 0; flex-wrap: wrap; }
+.qty button { padding: 8px 16px; font-size: 20px; border-radius: 999px; }
 .qty span { min-width: 90px; text-align: center; font-weight: 700; }
-.pixbox { background: #eef7ee; border: 2px solid #2f7d32; border-radius: 12px; padding: 16px; word-break: break-all; }
-.testbanner { background: #1d4ed8; color: #fff; font-size: 20px; font-weight: 800; text-align: center; padding: 14px; border-radius: 12px; margin: 14px 0; }
-.tag { display: inline-block; background: #e8dccb; border-radius: 999px; padding: 3px 10px; font-size: 13px; margin: 2px 4px 2px 0; }
-pre { white-space: pre-wrap; word-break: break-word; background: #f4efe6; padding: 14px; border-radius: 10px; }
+
+.pixbox { background: #eef7ee; border: 2px dashed #2f7d32; border-radius: 14px; padding: 16px; word-break: break-all; }
+.testbanner {
+  background: #1d4ed8; color: #fff; font-size: 20px; font-weight: 800;
+  text-align: center; padding: 14px; border-radius: 12px; margin: 14px 0;
+}
+.tag { display: inline-block; background: #f3e7d3; border-radius: 999px; padding: 3px 10px; font-size: 13px; margin: 2px 4px 2px 0; }
+pre { white-space: pre-wrap; word-break: break-word; background: #f4efe6; padding: 14px; border-radius: 12px; }
 .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
-.tabs button { padding: 10px 14px; font-size: 15px; }
-@media (max-width: 600px) { h1 { font-size: 25px; } .warning { font-size: 18px; } }
+.tabs button { padding: 10px 16px; font-size: 15px; border-radius: 999px; }
+
+@media (max-width: 640px) {
+  .coffee-grid { grid-template-columns: 1fr; }
+  .steps { grid-template-columns: 1fr; }
+  .hero h1 { font-size: 36px; }
+  h1 { font-size: 27px; }
+  .warning { font-size: 17px; }
+  main { padding-top: 118px; }
+  .hero { margin-top: -118px; padding-top: 144px; }
+}

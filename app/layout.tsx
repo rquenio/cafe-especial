@@ -1,5 +1,10 @@
 import "./globals.css";
 import type { Metadata } from "next";
+import { Fraunces, Inter } from "next/font/google";
+
+// Visual v2: Fraunces nos títulos (cara de cafeteria), Inter no texto.
+const fraunces = Fraunces({ subsets: ["latin"], weight: ["600", "800"], variable: "--font-fraunces" });
+const inter = Inter({ subsets: ["latin"], weight: ["400", "600", "800"], variable: "--font-inter" });
 
 export const metadata: Metadata = {
   title: "Café Especial — Pedido mensal",
@@ -8,7 +13,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="pt-BR">
+    <html lang="pt-BR" className={`${fraunces.variable} ${inter.variable}`}>
       <body>
         <header className="topbar">
           <a href="/">☕ Café Especial</a>

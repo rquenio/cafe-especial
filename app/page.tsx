@@ -148,46 +148,66 @@ function ShopInner() {
   return (
     <div>
       {preview && <div className="testbanner">MODO DE TESTE — nada aqui é salvo</div>}
-      <h1>☕ Café Especial</h1>
-      <p className="big">Pedido coletivo de café, uma vez por mês, entre amigos do trabalho.</p>
-      <div className="warning">⚠️ ATENÇÃO: o pedido só vale depois do pagamento.<br />Sem pagar, o pedido NÃO vale.</div>
+      <section className="hero">
+        <h1>☕ Café Especial</h1>
+        <p>Pedido coletivo de café, uma vez por mês, entre amigos do trabalho.</p>
+        {shop.round && (
+          <span className="round-pill">
+            Rodada {shop.round.label}
+            {shop.round.deadline && fmtDate(shop.round.deadline) && <> · pedidos até {fmtDate(shop.round.deadline)} às 23:59</>}
+          </span>
+        )}
+      </section>
       <div className="steps">
-        <p><b>Passo 1:</b> escolha seus cafés abaixo.</p>
-        <p><b>Passo 2:</b> pague no Pix (chave: <b>{shop.settings.pix_key}</b>).</p>
-        <p><b>Passo 3:</b> envie o comprovante aqui no site.</p>
+        <div className="step"><span className="num">1</span><p>Escolha seus cafés abaixo</p></div>
+        <div className="step"><span className="num">2</span><p>Pague no Pix (chave: {shop.settings.pix_key})</p></div>
+        <div className="step"><span className="num">3</span><p>Envie o comprovante aqui no site</p></div>
       </div>
-      <p>Preço: <b>{brl(shop.settings.pack_price_cents)}</b> por pacote de 500g (preço de referência: {brl(shop.settings.list_price_cents)}).<br />
-      💡 <b>Quanto mais café a turma pedir junta, mais barato sai pra todo mundo.</b><br />
-      Frete de R$ 4,00 por pedido, uma vez só, para ir buscar os cafés. Os cafés são entregues em mãos, no trabalho.</p>
-      {shop.round && <p><b>Rodada {shop.round.label}</b>{shop.round.deadline && fmtDate(shop.round.deadline) && <> — prazo: <b>{fmtDate(shop.round.deadline)}</b> — depois disso não dá mais para pedir.</>}</p>}
+      <div className="warning">⚠️ ATENÇÃO: o pedido só vale depois do pagamento.<br />Sem pagar, o pedido NÃO vale.</div>
+      <p className="notice">
+        Preço: <b>{brl(shop.settings.pack_price_cents)}</b> por pacote de 500g (preço de referência: {brl(shop.settings.list_price_cents)}).<br />
+        💡 <b>Quanto mais café a turma pedir junta, mais barato sai pra todo mundo.</b><br />
+        Frete de R$ 4,00 por pedido, uma vez só, para ir buscar os cafés. Os cafés são entregues em mãos, no trabalho.
+      </p>
       {closed ? (
         <div className="card"><h2>Pedidos encerrados</h2><p>{deadlinePassed && shop.round?.status === "open" ? `O prazo desta rodada já passou${shop.round.deadline && fmtDate(shop.round.deadline) ? ` (era ${fmtDate(shop.round.deadline)})` : ""}. Aguarde a próxima rodada do mês que vem. 🙂` : "Esta rodada já foi encerrada. Aguarde a próxima rodada do mês que vem. 🙂"}</p></div>
       ) : (
         <form onSubmit={submit}>
+          <h2>Escolha seus cafés</h2>
+          <div className="coffee-grid">
+            {shop.coffees.filter((c) => c.active).map((c) => (
+              <article className="coffee" key={c.id}>
+                {c.photo && <img src={c.photo} alt={`Rótulo do café ${c.name}`} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />}
+                <div className="coffee-body">
+                  <div className="coffee-head"><h3>{c.name}</h3><span className="price">{brl(shop.settings.pack_price_cents)}</span></div>
+                  <p className="origin">{c.region}{c.variety ? ` • ${c.variety}` : ""} • pacote 500g</p>
+                  {c.notes && (
+                    <div className="pills">
+                      {c.notes.split("/").map((n) => n.trim()).filter(Boolean).map((n) => <span className="pill" key={n}>{n}</span>)}
+                    </div>
+                  )}
+                  <div className="steppers">
+                    {(["moido", "graos"] as const).map((v) => (
+                      <div className="stepper" key={v}>
+                        <span className="stepper-label">{v === "moido" ? "Moído" : "Em grãos"}</span>
+                        <div className="controls">
+                          <button type="button" aria-label={`Tirar um pacote ${v === "moido" ? "moído" : "em grãos"} de ${c.name}`} onClick={() => setQ(c.id, v, (qty[`${c.id}-${v}`] || 0) - 1)}>−</button>
+                          <span>{qty[`${c.id}-${v}`] || 0}</span>
+                          <button type="button" aria-label={`Adicionar um pacote ${v === "moido" ? "moído" : "em grãos"} de ${c.name}`} onClick={() => setQ(c.id, v, (qty[`${c.id}-${v}`] || 0) + 1)}>+</button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+          <h2>Seus dados</h2>
           <div className="card">
             <label>Seu nome *</label>
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Maria Silva" />
             <label>Seu WhatsApp *</label>
             <input value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} placeholder="Ex.: (21) 99999-9999" />
-          </div>
-          {shop.coffees.filter((c) => c.active).map((c) => (
-            <div className="card" key={c.id}>
-              <h2 style={{ marginTop: 0 }}>{c.name} — 500g</h2>
-              {c.photo && <img src={c.photo} alt={`Rótulo do café ${c.name}`} style={{ maxWidth: "100%", borderRadius: 8 }} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />}
-              <p>{c.region}{c.variety ? ` • ${c.variety}` : ""}</p>
-              <p><b>Sabor:</b> {c.notes || "—"}</p>
-              {(c.sweetness || c.acidity || c.body) && <p>{[c.sweetness && `Doçura: ${c.sweetness}`, c.acidity && `Acidez: ${c.acidity}`, c.body && `Corpo: ${c.body}`].filter(Boolean).join(" • ")}</p>}
-              {(["moido", "graos"] as const).map((v) => (
-                <div className="qty" key={v}>
-                  <span>{v === "moido" ? "Moído" : "Em grãos"} — {brl(shop.settings.pack_price_cents)}</span>
-                  <button type="button" onClick={() => setQ(c.id, v, (qty[`${c.id}-${v}`] || 0) - 1)}>−</button>
-                  <span>{qty[`${c.id}-${v}`] || 0} pacote(s)</span>
-                  <button type="button" onClick={() => setQ(c.id, v, (qty[`${c.id}-${v}`] || 0) + 1)}>+</button>
-                </div>
-              ))}
-            </div>
-          ))}
-          <div className="card">
             <label>Algum comentário? (opcional)</label>
             <textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Ex.: deixe um recado aqui" />
           </div>
