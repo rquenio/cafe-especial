@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 type Coffee = { id: number; name: string; region: string; variety: string; notes: string; sweetness: string; acidity: string; body: string; active_catalog: boolean; active?: boolean; photo?: string | null };
 type Order = { id: number; round_number?: number; name: string; whatsapp: string; status: string; total_cents: number; paid_cents: number; balance_due_cents: number; credit_cents: number; receipt_sent: boolean; comment: string; items: { coffee_id: number; coffee_name?: string; variant: string; qty: number }[] };
 type Data = {
-  settings: { pix_key: string; pack_price_cents: number; fee_cents: number; list_price_cents: number };
+  settings: { pix_key: string; pack_price_cents: number; fee_cents: number; list_price_cents: number; list_email_1: string; list_email_2: string };
   round: { id: number; label: string; deadline: string | null; status: string } | null;
   rounds: { id: number; label: string; deadline: string | null; status: string }[];
   viewRoundId: number | null;
@@ -29,6 +29,9 @@ export default function Painel() {
   const [roundDeadline, setRoundDeadline] = useState("");
   const [newRoundLabel, setNewRoundLabel] = useState("");
   const [newRoundDeadline, setNewRoundDeadline] = useState("");
+  // Emails cadastrados para receber as listas quando a rodada fecha.
+  const [listEmail1, setListEmail1] = useState("");
+  const [listEmail2, setListEmail2] = useState("");
   const [clearing, setClearing] = useState(false);
   const [loggingIn, setLoggingIn] = useState(false);
   // Contador que muda a cada load(): os campos de doçura/acidez/corpo
@@ -96,6 +99,7 @@ export default function Painel() {
     setCoffeeRefresh((k) => k + 1);
     const display = d.round ?? d.rounds[0];
     setRoundLabel(display?.label || ""); setRoundDeadline(display?.deadline || "");
+    setListEmail1(d.settings?.list_email_1 || ""); setListEmail2(d.settings?.list_email_2 || "");
   }
   useEffect(() => { load(); }, []);
 
@@ -151,7 +155,7 @@ export default function Painel() {
   async function act(body: Record<string, unknown>, key?: string, progressLabel?: string) {
     // Trava de segurança: ações que precisam de rodada nunca mandam
     // roundId vazio — Number(undefined) vira NaN e o banco rejeita.
-    if (["update-round", "set-round-status", "toggle-coffee"].includes(String(body.action)) && (body.roundId === undefined || body.roundId === null)) {
+    if (["update-round", "set-round-status", "toggle-coffee", "send-lists-email"].includes(String(body.action)) && (body.roundId === undefined || body.roundId === null)) {
       setMsg("Não há rodada aberta. Crie uma nova rodada na aba “Rodada e preços”.");
       return;
     }
@@ -166,6 +170,14 @@ export default function Painel() {
       const res = await fetch("/api/admin/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) setMsg(d.error || "Não consegui fazer isso.");
+      else if (d.email) {
+        // Resultado do envio das listas por email (ao fechar a rodada
+        // ou pelo botão manual): mostra na hora se foi ou o que falta.
+        if (d.email.sent) setMsg(`Pronto! ✅ Listas enviadas por email para ${(d.email.to || []).join(", ")}.`);
+        else if (d.email.reason === "no-key") setMsg("Pronto! ✅ (As listas NÃO foram enviadas por email: falta configurar a chave do Brevo no Vercel.)");
+        else if (d.email.reason === "no-emails") setMsg("Pronto! ✅ (As listas NÃO foram enviadas por email: cadastre os emails na aba “Lista do fornecedor”.)");
+        else setMsg(`Pronto! ✅ (As listas NÃO foram enviadas por email: ${d.email.error || "erro desconhecido"}.)`);
+      }
       else setMsg("Pronto! ✅");
     } catch {
       setMsg("Não consegui fazer isso. Tente de novo.");
@@ -212,6 +224,15 @@ export default function Painel() {
   // a aberta, se houver; senão a mais recente (mesmo encerrada), para
   // o prazo não sumir quando a rodada fecha.
   const displayRound = data.round ?? data.rounds[0] ?? null;
+  // Prazo vencido bloqueia pedido novo mesmo com a rodada "aberta" —
+  // o painel mostra isso para não parecer que ainda está recebendo.
+  // A data de hoje é a de Brasília, igual à regra do servidor.
+  const todaySP = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
+  const displayDeadlinePassed = Boolean(displayRound?.deadline) && todaySP > String(displayRound?.deadline);
+  const roundStatusText = !displayRound ? "nenhuma rodada ainda"
+    : displayRound.status !== "open" ? "🔴 Pedidos encerrados"
+    : displayDeadlinePassed ? "🔴 Prazo vencido — pedidos novos bloqueados"
+    : "🟢 Recebendo pedidos agora";
   // Data defensiva: extrai YYYY-MM-DD primeiro e só então formata.
   // Se não for uma data válida, devolve null e a tela mostra
   // "Sem prazo definido" — o texto "Invalid Date" nunca aparece.
@@ -236,7 +257,7 @@ export default function Painel() {
   return (
     <div>
       <h1>Painel do organizador</h1>
-      <p>Rodada atual: <b>{displayRound?.label || "nenhuma"}</b> — {displayRound ? (displayRound.status === "open" ? "🟢 Recebendo pedidos agora" : "🔴 Pedidos encerrados") : "nenhuma rodada ainda"}{displayRound ? (displayRound.deadline ? ` • Prazo: ${fmtDate(displayRound.deadline)}` : " • Sem prazo definido") : ""}</p>
+      <p>Rodada atual: <b>{displayRound?.label || "nenhuma"}</b> — {roundStatusText}{displayRound ? (displayRound.deadline ? ` • Prazo: ${fmtDate(displayRound.deadline)}` : " • Sem prazo definido") : ""}</p>
       {msg && <p><b>{msg}</b></p>}
       <div className="tabs">
         <button className={tab === "pedidos" ? "" : "secondary"} onClick={() => setTab("pedidos")}>Pedidos ({data.orders.length})</button>
@@ -350,7 +371,7 @@ export default function Painel() {
               <p><b>Não há rodada ainda. Crie uma nova rodada abaixo, no card “Começar o mês novo zerado”.</b></p>
             ) : (
               <>
-                <p>Prazo atual: <b>{displayRound.deadline ? fmtDate(displayRound.deadline) : "Sem prazo definido"}</b> • {displayRound.status === "open" ? "🟢 Recebendo pedidos agora" : "🔴 Pedidos encerrados"}</p>
+                <p>Prazo atual: <b>{displayRound.deadline ? fmtDate(displayRound.deadline) : "Sem prazo definido"}</b> • {roundStatusText}</p>
                 <label>Nome da rodada</label><input value={roundLabel} onChange={(e) => setRoundLabel(e.target.value)} placeholder="Ex.: Dezembro 2026" />
                 <label>Prazo (data final para pedir)</label><input type="date" value={roundDeadline} onChange={(e) => setRoundDeadline(e.target.value)} />
                 <button disabled={busyKey === "update-round"} onClick={() => act({ action: "update-round", roundId: displayRound.id, label: roundLabel, deadline: roundDeadline || null }, "update-round", "Salvando...")}>{busyKey === "update-round" ? busyLabel : "Salvar nome e prazo"}</button>
@@ -420,6 +441,15 @@ export default function Painel() {
           <p className="muted">Uma linha por pessoa, pronta para copiar e colar na hora de entregar os cafés no trabalho.</p>
           <pre>{data.supplier.deliveryText}</pre>
           <button className="secondary" onClick={() => copyText(data.supplier.deliveryText, "entrega")}>{copiedKey === "entrega" ? "Copiado!" : "Copiar lista de entrega"}</button>
+        </div>
+        <div className="card">
+          <h2>Enviar listas por email</h2>
+          <p className="muted">Quando você encerrar a rodada, o site manda a lista do fornecedor e a lista de entrega por email para os endereços cadastrados aqui. Para funcionar, a chave do Brevo precisa estar configurada no Vercel (variável BREVO_API_KEY).</p>
+          <label>Email 1</label><input value={listEmail1} onChange={(e) => setListEmail1(e.target.value)} placeholder="Ex.: voce@gmail.com" />
+          <label>Email 2</label><input value={listEmail2} onChange={(e) => setListEmail2(e.target.value)} placeholder="Ex.: amigo@gmail.com" />
+          <button disabled={busyKey === "save-emails"} onClick={() => act({ action: "update-settings", settings: { list_email_1: listEmail1, list_email_2: listEmail2 } }, "save-emails", "Salvando...")}>{busyKey === "save-emails" ? busyLabel : "Salvar emails"}</button>
+          {" "}
+          <button className="secondary" disabled={busyKey === "send-lists" || !(data.viewRound ?? displayRound)} onClick={() => act({ action: "send-lists-email", roundId: (data.viewRound ?? displayRound)?.id }, "send-lists", "Enviando...")}>{busyKey === "send-lists" ? busyLabel : "📧 Enviar listas por email agora"}</button>
         </div>
         </div>
       )}

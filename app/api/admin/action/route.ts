@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { isAdmin } from "@/lib/auth";
 import {
-  addCoffee, clearAllOrders, confirmDifference, createRound, deleteCoffee, getReceipt, setCoffeeCatalog,
+  addCoffee, clearAllOrders, confirmDifference, createRound, deleteCoffee, getReceipt, sendListsEmail, setCoffeeCatalog,
   setOrderStatus, setRoundStatus, toggleRoundCoffee, updateCoffee,
   updateRound, updateSettings,
 } from "@/lib/store";
@@ -41,7 +41,16 @@ export async function POST(req: Request) {
     else if (a === "delete-coffee") { coffeeId = validId(body.coffeeId); if (coffeeId === null) return badId(); await deleteCoffee(coffeeId); }
     else if (a === "catalog-coffee") { coffeeId = validId(body.coffeeId); if (coffeeId === null) return badId(); await setCoffeeCatalog(coffeeId, Boolean(body.active)); }
     else if (a === "update-round") { roundId = validId(body.roundId); if (roundId === null) return badId(); await updateRound(roundId, String(body.label || ""), body.deadline || null); }
-    else if (a === "set-round-status") { roundId = validId(body.roundId); if (roundId === null) return badId(); await setRoundStatus(roundId, body.status === "closed" ? "closed" : "open"); }
+    else if (a === "set-round-status") {
+      roundId = validId(body.roundId); if (roundId === null) return badId();
+      const result = await setRoundStatus(roundId, body.status === "closed" ? "closed" : "open");
+      return NextResponse.json({ ok: true, email: result.email });
+    }
+    else if (a === "send-lists-email") {
+      roundId = validId(body.roundId); if (roundId === null) return badId();
+      const email = await sendListsEmail(roundId);
+      return NextResponse.json({ ok: true, email });
+    }
     else if (a === "create-round") await createRound(String(body.label || "Nova rodada"), body.deadline || null);
     else if (a === "clear-orders") {
       const deleted = await clearAllOrders();

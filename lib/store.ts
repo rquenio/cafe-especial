@@ -36,7 +36,7 @@ export type Order = {
   // serve para exibir. O id continua sendo a chave interna das APIs.
   round_number?: number;
 };
-export type Settings = { pix_key: string; pack_price_cents: number; fee_cents: number; list_price_cents: number };
+export type Settings = { pix_key: string; pack_price_cents: number; fee_cents: number; list_price_cents: number; list_email_1: string; list_email_2: string };
 
 const useNeon = () => Boolean(process.env.DATABASE_URL);
 // cache: "no-store" — o fetch do Next.js não pode guardar em cache as
@@ -257,6 +257,15 @@ export function validateDeadline(deadline: string | null | undefined): string | 
   return `${m[1]}-${m[2]}-${m[3]}`;
 }
 
+// O prazo vale até 23:59 do dia do prazo no horário de Brasília.
+// Sem o "-03:00", o servidor (que roda em UTC na Vercel) entendia
+// 23:59 UTC e bloqueava os pedidos por volta das 21h de Brasília.
+// O Brasil não tem mais horário de verão, então -03:00 vale o ano todo.
+export function deadlinePassed(deadline: string | null | undefined): boolean {
+  if (!deadline) return false;
+  return new Date(deadline + "T23:59:59-03:00") < new Date();
+}
+
 // ---------- memória (sem banco) ----------
 type Mem = {
   seeded: boolean; settings: Settings;
@@ -267,7 +276,7 @@ type Mem = {
 };
 const mem: Mem = {
   seeded: false,
-  settings: { pix_key: process.env.NEXT_PUBLIC_PIX_KEY || PIX_KEY, pack_price_cents: PACK_PRICE_CENTS, fee_cents: FEE_CENTS, list_price_cents: LIST_PRICE_CENTS },
+  settings: { pix_key: process.env.NEXT_PUBLIC_PIX_KEY || PIX_KEY, pack_price_cents: PACK_PRICE_CENTS, fee_cents: FEE_CENTS, list_price_cents: LIST_PRICE_CENTS, list_email_1: "", list_email_2: "" },
   coffees: [], rounds: [], roundCoffees: [], orders: [], receipts: [],
   nextCoffee: 1, nextRound: 1, nextOrder: 1,
 };
@@ -301,7 +310,11 @@ let ddlPromise: Promise<void> | null = null;
 
 async function runDdlAndSeed(): Promise<void> {
   const db = sql();
-  await db`CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, pix_key TEXT NOT NULL DEFAULT 'tubascafe@gmail.com', pack_price_cents INTEGER NOT NULL DEFAULT 4725, fee_cents INTEGER NOT NULL DEFAULT 400, list_price_cents INTEGER NOT NULL DEFAULT 5299)`;
+  await db`CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, pix_key TEXT NOT NULL DEFAULT 'tubascafe@gmail.com', pack_price_cents INTEGER NOT NULL DEFAULT 4725, fee_cents INTEGER NOT NULL DEFAULT 400, list_price_cents INTEGER NOT NULL DEFAULT 5299, list_email_1 TEXT NOT NULL DEFAULT '', list_email_2 TEXT NOT NULL DEFAULT '')`;
+  // Bancos criados antes do envio das listas por email não têm as
+  // colunas dos emails cadastrados — adiciona sem tocar nos dados.
+  await db`ALTER TABLE settings ADD COLUMN IF NOT EXISTS list_email_1 TEXT NOT NULL DEFAULT ''`;
+  await db`ALTER TABLE settings ADD COLUMN IF NOT EXISTS list_email_2 TEXT NOT NULL DEFAULT ''`;
   await db`CREATE TABLE IF NOT EXISTS coffees (id SERIAL PRIMARY KEY, name TEXT NOT NULL, region TEXT NOT NULL DEFAULT '', variety TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', sweetness TEXT NOT NULL DEFAULT '', acidity TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', active_catalog BOOLEAN NOT NULL DEFAULT TRUE, sort_order INTEGER NOT NULL DEFAULT 0)`;
   await db`CREATE TABLE IF NOT EXISTS rounds (id SERIAL PRIMARY KEY, label TEXT NOT NULL, deadline DATE, status TEXT NOT NULL DEFAULT 'open', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`;
   await db`CREATE TABLE IF NOT EXISTS round_coffees (round_id INTEGER NOT NULL REFERENCES rounds(id) ON DELETE CASCADE, coffee_id INTEGER NOT NULL REFERENCES coffees(id) ON DELETE CASCADE, active BOOLEAN NOT NULL DEFAULT TRUE, PRIMARY KEY (round_id, coffee_id))`;
@@ -341,10 +354,10 @@ export async function ensureSeeded(): Promise<void> {
 
 export async function getSettings(): Promise<Settings> {
   await ensureSeeded();
-  if (!useNeon()) return { ...mem.settings, pack_price_cents: finiteInt(mem.settings.pack_price_cents, PACK_PRICE_CENTS), fee_cents: finiteInt(mem.settings.fee_cents, FEE_CENTS), list_price_cents: finiteInt(mem.settings.list_price_cents, LIST_PRICE_CENTS) };
+  if (!useNeon()) return { ...mem.settings, pack_price_cents: finiteInt(mem.settings.pack_price_cents, PACK_PRICE_CENTS), fee_cents: finiteInt(mem.settings.fee_cents, FEE_CENTS), list_price_cents: finiteInt(mem.settings.list_price_cents, LIST_PRICE_CENTS), list_email_1: mem.settings.list_email_1 || "", list_email_2: mem.settings.list_email_2 || "" };
   const db = sql();
-  const rows = await db`SELECT /* live */ pix_key, pack_price_cents, fee_cents, list_price_cents FROM settings WHERE id = 1`;
-  if (!rows[0]) return { pix_key: PIX_KEY, pack_price_cents: PACK_PRICE_CENTS, fee_cents: FEE_CENTS, list_price_cents: LIST_PRICE_CENTS };
+  const rows = await db`SELECT /* live */ pix_key, pack_price_cents, fee_cents, list_price_cents, list_email_1, list_email_2 FROM settings WHERE id = 1`;
+  if (!rows[0]) return { pix_key: PIX_KEY, pack_price_cents: PACK_PRICE_CENTS, fee_cents: FEE_CENTS, list_price_cents: LIST_PRICE_CENTS, list_email_1: "", list_email_2: "" };
   const r = rows[0] as unknown as Record<string, unknown>;
   // Higieniza: se algum valor vier nulo, inválido ou NaN do banco,
   // usa o padrão do catálogo em vez de devolver NaN para o pedido.
@@ -353,6 +366,8 @@ export async function getSettings(): Promise<Settings> {
     pack_price_cents: finiteInt(r.pack_price_cents, PACK_PRICE_CENTS),
     fee_cents: finiteInt(r.fee_cents, FEE_CENTS),
     list_price_cents: finiteInt(r.list_price_cents, LIST_PRICE_CENTS),
+    list_email_1: typeof r.list_email_1 === "string" ? r.list_email_1 : "",
+    list_email_2: typeof r.list_email_2 === "string" ? r.list_email_2 : "",
   };
 }
 
@@ -398,14 +413,17 @@ export async function getShop() {
     const activeByCoffee = new Map((rcRows as unknown as { coffee_id: number; active: boolean }[]).map((rc) => [rc.coffee_id, Boolean(rc.active)]));
     coffees = (crows as unknown as Coffee[]).map((c) => ({ ...c, photo: coffeePhoto(c.name), active: display ? (activeByCoffee.get(c.id) ?? true) : true }));
   }
-  return { settings, round, coffees, rounds: allRounds };
+  // Os emails cadastrados para receber as listas NUNCA vão para a
+  // loja pública — aqui só saem preço, frete e chave Pix.
+  const publicSettings = { pix_key: settings.pix_key, pack_price_cents: settings.pack_price_cents, fee_cents: settings.fee_cents, list_price_cents: settings.list_price_cents };
+  return { settings: publicSettings, round, coffees, rounds: allRounds };
 }
 
 export async function createOrder(input: { name: string; whatsapp: string; comment?: string; items: { coffee_id: number; variant: string; qty: number }[] }): Promise<Order> {
   await ensureSeeded();
   const [round, settings] = await Promise.all([getOpenRound(), getSettings()]);
   if (!round) throw new Error("Não há uma rodada aberta no momento.");
-  if (round.deadline && new Date(round.deadline + "T23:59:59") < new Date()) throw new Error("O prazo desta rodada já passou.");
+  if (deadlinePassed(round.deadline)) throw new Error("O prazo desta rodada já passou.");
   const items = validItems(input.items);
   if (items.length === 0) throw new Error("Escolha pelo menos 1 pacote de café.");
   const packs = items.reduce((s, i) => s + i.qty, 0);
@@ -466,7 +484,7 @@ export async function editOrder(id: number, itemsInput: { coffee_id: number; var
   if (order.status === "cancelado") throw new Error("Pedido cancelado não pode ser editado.");
   const [round, settings] = await Promise.all([getOpenRound(), getSettings()]);
   if (!round || round.id !== order.round_id) throw new Error("A rodada deste pedido já foi encerrada.");
-  if (round.deadline && new Date(round.deadline + "T23:59:59") < new Date()) throw new Error("O prazo desta rodada já passou.");
+  if (deadlinePassed(round.deadline)) throw new Error("O prazo desta rodada já passou.");
   const items = validItems(itemsInput);
   if (items.length === 0) throw new Error("Escolha pelo menos 1 pacote de café.");
   const packs = items.reduce((s, i) => s + i.qty, 0);
@@ -647,6 +665,53 @@ export async function getSupplier(roundId: number) {
   return { aggregated, perPerson: orders, totalPacks, totalCents, text, deliveryText };
 }
 
+// ---------- email das listas (Brevo) ----------
+// Quando a rodada fecha, o site manda a lista do fornecedor e a
+// lista de entrega por email para os dois organizadores cadastrados
+// no painel. O envio usa o Brevo (plano gratuito) e só acontece se
+// a chave BREVO_API_KEY estiver configurada no Vercel e houver email
+// cadastrado — sem isso, nada é enviado e nada quebra. Esta função
+// NUNCA lança erro: fechar a rodada não pode falhar por causa do email.
+export type ListsEmailResult = { sent: boolean; reason?: "no-key" | "no-emails"; error?: string; to?: string[] };
+export async function sendListsEmail(roundId: number): Promise<ListsEmailResult> {
+  try {
+    const settings = await getSettings();
+    const to = [settings.list_email_1, settings.list_email_2].map((e) => (e || "").trim()).filter(Boolean);
+    if (to.length === 0) return { sent: false, reason: "no-emails" };
+    const apiKey = process.env.BREVO_API_KEY;
+    if (!apiKey) return { sent: false, reason: "no-key" };
+    const supplier = await getSupplier(roundId);
+    let roundLabel = "";
+    if (!useNeon()) {
+      roundLabel = mem.rounds.find((r) => r.id === roundId)?.label || "";
+    } else {
+      const db = sql();
+      const rows = await db`SELECT label FROM rounds WHERE id = ${roundId}`;
+      roundLabel = String(rows[0]?.label || "");
+    }
+    const senderEmail = (process.env.BREVO_SENDER_EMAIL || to[0]).trim();
+    const subject = `Café Especial — listas da rodada${roundLabel ? ` ${roundLabel}` : ""}`;
+    const textContent = `${supplier.text}\n\n${supplier.deliveryText}\n`;
+    const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": apiKey, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        sender: { name: "Café Especial", email: senderEmail },
+        to: to.map((email) => ({ email })),
+        subject,
+        textContent,
+      }),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      return { sent: false, error: `Brevo respondeu ${res.status}${detail ? `: ${detail.slice(0, 200)}` : ""}` };
+    }
+    return { sent: true, to };
+  } catch (e) {
+    return { sent: false, error: (e as Error)?.message || String(e) };
+  }
+}
+
 // ---------- admin: cafés e rodadas ----------
 export async function toggleRoundCoffee(roundId: number, coffeeId: number, active: boolean) {
   const rid = requireId(roundId, "Rodada inválida.");
@@ -767,10 +832,16 @@ export async function updateRound(id: number, label: string, deadline: string | 
 export async function setRoundStatus(id: number, status: "open" | "closed") {
   id = requireId(id, "Rodada inválida.");
   await ensureSeeded();
-  if (!useNeon()) { const r = mem.rounds.find((x) => x.id === id); if (r) r.status = status; return r || null; }
-  const db = sql();
-  await db`UPDATE rounds SET status = ${status} WHERE id = ${id}`;
-  return { id, status };
+  if (!useNeon()) { const r = mem.rounds.find((x) => x.id === id); if (r) r.status = status; }
+  else {
+    const db = sql();
+    await db`UPDATE rounds SET status = ${status} WHERE id = ${id}`;
+  }
+  // Fechou a rodada: dispara as listas por email para os organizadores
+  // cadastrados. Se o email não estiver configurado, sendListsEmail
+  // só devolve o motivo e o fechamento segue normalmente.
+  const email = status === "closed" ? await sendListsEmail(id) : undefined;
+  return { id, status, email };
 }
 
 export async function createRound(label: string, deadline: string | null): Promise<Round> {
@@ -786,10 +857,13 @@ export async function createRound(label: string, deadline: string | null): Promi
     const flagByCoffee = new Map(
       (prev ? mem.roundCoffees.filter((rc) => rc.round_id === prev.id) : []).map((rc) => [rc.coffee_id, rc.active])
     );
+    const prevWasOpen = prev?.status === "open";
     for (const r of mem.rounds) if (r.status === "open") r.status = "closed";
     const round: Round = { id: mem.nextRound++, label, deadline: cleanDeadline, status: "open" };
     mem.rounds.push(round);
     mem.roundCoffees.push(...mem.coffees.filter((c) => c.active_catalog).map((c) => ({ round_id: round.id, coffee_id: c.id, active: flagByCoffee.get(c.id) ?? true })));
+    // A rodada anterior fechou ao criar a nova: manda as listas dela.
+    if (prev && prevWasOpen) await sendListsEmail(prev.id);
     return round;
   }
   const db = sql();
@@ -804,12 +878,24 @@ export async function createRound(label: string, deadline: string | null): Promi
   const round = { ...rows[0], deadline: normalizeDate((rows[0] as unknown as Record<string, unknown>).deadline) } as unknown as Round;
   const coffees = await db`SELECT id FROM coffees WHERE active_catalog = TRUE`;
   await Promise.all((coffees as unknown as { id: number }[]).map((c) => db`INSERT INTO round_coffees (round_id, coffee_id, active) VALUES (${round.id}, ${c.id}, ${flagByCoffee.get(c.id) ?? true})`));
+  // A rodada anterior fechou ao criar a nova: manda as listas dela.
+  if (prevId !== null) await sendListsEmail(prevId);
   return round;
 }
 
 export async function updateSettings(data: Partial<Settings>) {
   await ensureSeeded();
   const cur = await getSettings();
+  // Email cadastrado para receber as listas: vazio apaga o cadastro;
+  // texto que não parece email é recusado com mensagem clara, para
+  // não salvar um endereço errado em silêncio.
+  const cleanEmail = (value: unknown, current: string): string => {
+    if (value === undefined) return current;
+    const v = String(value).trim();
+    if (v === "") return "";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) throw new Error(`Email inválido: ${v}. Confira o endereço e tente de novo.`);
+    return v;
+  };
   // Ignora valores não finitos (NaN, nulo, texto): mantém o valor atual
   // em vez de gravar NaN no banco — era isso que quebrava os pedidos.
   const next: Settings = {
@@ -817,10 +903,12 @@ export async function updateSettings(data: Partial<Settings>) {
     pack_price_cents: data.pack_price_cents === undefined ? cur.pack_price_cents : finiteInt(data.pack_price_cents, cur.pack_price_cents),
     fee_cents: data.fee_cents === undefined ? cur.fee_cents : finiteInt(data.fee_cents, cur.fee_cents),
     list_price_cents: data.list_price_cents === undefined ? cur.list_price_cents : finiteInt(data.list_price_cents, cur.list_price_cents),
+    list_email_1: cleanEmail(data.list_email_1, cur.list_email_1),
+    list_email_2: cleanEmail(data.list_email_2, cur.list_email_2),
   };
   if (!useNeon()) { mem.settings = next; return mem.settings; }
   const db = sql();
-  await db`UPDATE settings SET pix_key = ${next.pix_key}, pack_price_cents = ${next.pack_price_cents}, fee_cents = ${next.fee_cents}, list_price_cents = ${next.list_price_cents} WHERE id = 1`;
+  await db`UPDATE settings SET pix_key = ${next.pix_key}, pack_price_cents = ${next.pack_price_cents}, fee_cents = ${next.fee_cents}, list_price_cents = ${next.list_price_cents}, list_email_1 = ${next.list_email_1}, list_email_2 = ${next.list_email_2} WHERE id = 1`;
   return next;
 }
 

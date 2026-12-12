@@ -137,7 +137,14 @@ function ShopInner() {
     );
   }
 
-  const closed = !shop.round || shop.round.status !== "open";
+  // Prazo vencido também encerra a loja na tela: antes o formulário
+  // continuava aparecendo e a pessoa só descobria ao enviar o pedido.
+  // A data de hoje é a de Brasília, igual à regra do servidor
+  // (prazo vale até 23:59 de Brasília). No modo de teste o formulário
+  // continua disponível para testar o fluxo completo.
+  const todaySP = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
+  const deadlinePassed = !preview && Boolean(shop.round?.deadline) && todaySP > String(shop.round?.deadline);
+  const closed = !shop.round || shop.round.status !== "open" || deadlinePassed;
   return (
     <div>
       {preview && <div className="testbanner">MODO DE TESTE — nada aqui é salvo</div>}
@@ -154,7 +161,7 @@ function ShopInner() {
       Frete de R$ 4,00 por pedido, uma vez só, para ir buscar os cafés. Os cafés são entregues em mãos, no trabalho.</p>
       {shop.round && <p><b>Rodada {shop.round.label}</b>{shop.round.deadline && fmtDate(shop.round.deadline) && <> — prazo: <b>{fmtDate(shop.round.deadline)}</b> — depois disso não dá mais para pedir.</>}</p>}
       {closed ? (
-        <div className="card"><h2>Pedidos encerrados</h2><p>Esta rodada já foi encerrada. Aguarde a próxima rodada do mês que vem. 🙂</p></div>
+        <div className="card"><h2>Pedidos encerrados</h2><p>{deadlinePassed && shop.round?.status === "open" ? `O prazo desta rodada já passou${shop.round.deadline && fmtDate(shop.round.deadline) ? ` (era ${fmtDate(shop.round.deadline)})` : ""}. Aguarde a próxima rodada do mês que vem. 🙂` : "Esta rodada já foi encerrada. Aguarde a próxima rodada do mês que vem. 🙂"}</p></div>
       ) : (
         <form onSubmit={submit}>
           <div className="card">

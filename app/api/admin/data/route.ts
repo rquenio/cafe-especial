@@ -11,7 +11,7 @@ export async function GET(req: Request) {
     const requested = Number(url.searchParams.get("roundId"));
     const data = await getAdminData(Number.isFinite(requested) && requested > 0 ? requested : null);
     const roundId = data.viewRoundId || 0;
-    const supplier = roundId ? await getSupplier(roundId) : { aggregated: [], perPerson: [], totalPacks: 0, totalCents: 0, text: "" };
+    const supplier = roundId ? await getSupplier(roundId) : { aggregated: [], perPerson: [], totalPacks: 0, totalCents: 0, text: "", deliveryText: "" };
     const unpaid = data.orders.filter((o) => o.status === "aguardando" || o.balance_due_cents > 0);
     const reminder = unpaid.length
       ? `Oi, pessoal! Lembrete do Café Especial ☕\nAinda falta o Pix de: ${unpaid.map((o) => o.name).join(", ")}.\nO pedido só vale depois do pagamento. Obrigado!`
